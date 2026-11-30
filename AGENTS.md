@@ -12,7 +12,7 @@ Follow skill `coding-hygiene` and the "Coding hygiene" section of `/home/mattia/
 - Production branch: `main`, that is upstream `main` plus the local patches. GitHub Actions is disabled.
 - Local patches: OpenAI Responses API (`PAPERLESS_AI_LLM_USE_RESPONSES_API`) and OAuth2 for webhooks (`PAPERLESS_WEBHOOK_OAUTH2_*`), download file names without the created date (`PAPERLESS_PUBLIC_FILENAME_INCLUDE_DATE`, default `true`).
 - Rollback to 3.2.1: branch `local/v3.2.1-responses` in the bundle `~/.local/share/git-bundles/pers-186-paperless/paperless-ngx.bundle` on the server. The image `paperless-ngx-homelab:3.2.1-responses` must be rebuilt from this branch.
-- Service: `paperless-ngx`, in the Homelab `storage/` stack. The live checkout is `storage/paperless-ngx/homelab`.
+- Service: `paperless-ngx`, in the Homelab `service/` stack. The live checkout is `service/paperless-ngx/homelab`.
 - Remote `upstream`: only `main` and no tags. Configuration: `git remote add -t main upstream <url>` and `git config remote.upstream.tagOpt --no-tags`.
 - Tag filter per service: not necessary.
 - Work across more runs on `main`: not necessary.
@@ -48,9 +48,9 @@ A file in this list starts the full suite:
 - Host: Homeserver.
 - Lock: `flock -n /var/lock/deploy-paperless-ngx.lock <command>`
 - Build: `docker build -f Dockerfile.homelab -t paperless-ngx-homelab:<version>-responses .`
-- Command, from Homelab `storage/`: `docker compose up -d --no-build --no-deps --wait --wait-timeout 300 paperless-ngx`
+- Command, from Homelab `service/`: `docker compose up -d --no-build --no-deps --wait --wait-timeout 300 paperless-ngx`
 - Active version: `docker inspect paperless-ngx -f '{{.Image}}'`
-- The image tag is in Homelab `storage/docker-compose.yml`.
+- The image tag is in Homelab `service/docker-compose.yml`.
 
 ## Health check
 
@@ -61,7 +61,7 @@ A file in this list starts the full suite:
 
 ## Rollback and notification
 
-- Before a deploy with migrations, stop the service and create the dump in `storage/paperless-ngx/dumps/`, with permissions `600`: `docker exec postgres pg_dump -U paperless -d paperless -Fc`.
+- Before a deploy with migrations, stop the service and create the dump in `service/paperless-ngx/dumps/`, with permissions `600`: `docker exec postgres pg_dump -U paperless -d paperless -Fc`.
 - Restore: stop the service, then `pg_restore --clean --if-exists -U paperless -d paperless` inside `postgres`. Put compose and checkout back to the previous version, then run the deploy command and the health check.
 - Notification: comment on the issue, which moves to `blocked`.
 
