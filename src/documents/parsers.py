@@ -4,20 +4,13 @@ import logging
 import mimetypes
 import shutil
 import subprocess
-import tempfile
+from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
 from typing import Final
 
-from django.conf import settings
-
-from documents.loggers import LoggingMixin
 from documents.utils import copy_file_with_basic_stats
 from documents.utils import run_subprocess
 from paperless.parsers.registry import get_parser_registry
-
-if TYPE_CHECKING:
-    import datetime
 
 logger = logging.getLogger("paperless.parsing")
 
@@ -42,17 +35,6 @@ def get_default_file_extension(mime_type: str) -> str:
 
     ext = mimetypes.guess_extension(mime_type)
     return ext if ext else ""
-
-
-def is_file_ext_supported(ext: str) -> bool:
-    """
-    Returns True if the file extension is supported, False otherwise
-    TODO: Investigate why this really exists, why not use mimetype
-    """
-    if ext:
-        return ext.lower() in get_supported_file_extensions()
-    else:
-        return False
 
 
 def get_supported_file_extensions() -> set[str]:
@@ -85,47 +67,85 @@ _THUMBNAIL_MAX_DPI: Final[int] = 300
 _THUMBNAIL_SUPERSAMPLE: Final[int] = 2
 
 
-def rasterize_pdf_page_to_png(
+class PageImageFormat(Enum):
+    """
+    Image formats a PDF page can be rasterized to, each with the suffix
+    pdftoppm gives the file and the arguments which select it.
+    """
+
+    PNG = (".png", ("-png",))
+    JPEG = (".jpg", ("-jpeg", "-jpegopt", "quality=90"))
+    # Uncompressed grayscale
+    PGM = (".pgm", ("-gray",))
+
+    def __init__(self, suffix: str, pdftoppm_args: tuple[str, ...]) -> None:
+        self.suffix = suffix
+        self.pdftoppm_args = pdftoppm_args
+
+
+def rasterize_pdf_page(
     in_path: Path,
-    out_path: Path,
+    out_stem: Path,
     *,
     dpi: float,
+    image_format: PageImageFormat = PageImageFormat.PNG,
+    page: int = 1,
+    timeout: float | None = None,
     logging_group=None,
-) -> None:
+) -> Path:
     """
-    Rasterizes the first page of a PDF to a PNG with pdftoppm.
+    Rasterizes one page of a PDF to an image with pdftoppm.
+
+    Args:
+        in_path: The PDF to render.
+        out_stem: Where to write the image, without a suffix.
+        dpi: Resolution, which may be fractional.
+        image_format: The image format to write, PNG by default.
+        page: The 1-based page number to render, the first page by default.
+        timeout: Seconds to allow pdftoppm to run, no limit by default.
+        logging_group: Group attached to the debug log record.
+
+    Returns:
+        The one file written, out_stem plus the format's suffix.
+
+    Raises:
+        ParseError: pdftoppm failed, timed out or could not render the page.
     """
     args = [
         "pdftoppm",
-        # Only the first page is needed, first and last page are both 1
+        # Only the requested page is needed, first and last page are the same
         "-f",
-        "1",
+        str(page),
         "-l",
-        "1",
+        str(page),
         # Resolution in DPI, which may be fractional
         "-r",
         str(dpi),
-        # Write a PNG
-        "-png",
-        # Write exactly one file with no page number in its name. -png appends
-        # ".png" to the output root, so the path is passed without its suffix
+        *image_format.pdftoppm_args,
+        # Write exactly one file with no page number in its name, pdftoppm
+        # appends the suffix itself
         "-singlefile",
         # Render the CropBox instead of the MediaBox, as a viewer would. This
         # must be the same box get_pdf_first_page_size_points measures, or the
         # DPI is computed for the wrong size
         "-cropbox",
         str(in_path),
-        str(out_path.with_suffix("")),
+        str(out_stem),
     ]
 
     logger.debug("Execute: " + " ".join(args), extra={"group": logging_group})
 
     try:
-        run_subprocess(args, logger=logger)
+        run_subprocess(args, logger=logger, timeout=timeout)
     except subprocess.CalledProcessError as e:
         raise ParseError(f"pdftoppm failed at {args}") from e
+    except subprocess.TimeoutExpired as e:
+        raise ParseError(f"pdftoppm timed out after {timeout}s at {args}") from e
     except Exception as e:  # pragma: no cover
         raise ParseError("Unknown error running pdftoppm") from e
+
+    # Not with_suffix, which would replace any dotted part of the name
+    return out_stem.with_name(out_stem.name + image_format.suffix)
 
 
 def encode_thumbnail_webp(
@@ -199,14 +219,14 @@ def _compute_thumbnail_dpi(in_path: Path, logging_group=None) -> tuple[float, in
 
 def _render_pdf_thumbnail(
     in_path: Path,
-    png_path: Path,
+    png_stem: Path,
     out_path: Path,
     logging_group=None,
 ) -> None:
     dpi, supersample = _compute_thumbnail_dpi(in_path, logging_group=logging_group)
-    rasterize_pdf_page_to_png(
+    png_path = rasterize_pdf_page(
         in_path,
-        png_path,
+        png_stem,
         dpi=dpi * supersample,
         logging_group=logging_group,
     )
@@ -230,7 +250,7 @@ def make_thumbnail_from_pdf_qpdf_fallback(
     temp_dir: Path,
     logging_group=None,
 ) -> Path:
-    png_path = temp_dir / "page1_repaired.png"
+    png_stem = temp_dir / "page1_repaired"
     out_path = temp_dir / "convert_qpdf.webp"
     repaired_path = temp_dir / "repaired.pdf"
 
@@ -241,7 +261,7 @@ def make_thumbnail_from_pdf_qpdf_fallback(
 
     try:
         _repair_pdf_with_qpdf(in_path, repaired_path)
-        _render_pdf_thumbnail(repaired_path, png_path, out_path, logging_group)
+        _render_pdf_thumbnail(repaired_path, png_stem, out_path, logging_group)
         return out_path
 
     except ParseError as e:
@@ -258,11 +278,11 @@ def make_thumbnail_from_pdf(in_path: Path, temp_dir: Path, logging_group=None) -
     """
     The thumbnail of a PDF is just a 500px wide image of the first page.
     """
-    png_path: Path = temp_dir / "page1.png"
+    png_stem: Path = temp_dir / "page1"
     out_path: Path = temp_dir / "convert.webp"
 
     try:
-        _render_pdf_thumbnail(in_path, png_path, out_path, logging_group)
+        _render_pdf_thumbnail(in_path, png_stem, out_path, logging_group)
     except ParseError as e:
         logger.error(f"Unable to make thumbnail with pdftoppm: {e}")
         out_path = make_thumbnail_from_pdf_qpdf_fallback(
@@ -276,77 +296,3 @@ def make_thumbnail_from_pdf(in_path: Path, temp_dir: Path, logging_group=None) -
 
 class ParseError(Exception):
     pass
-
-
-class DocumentParser(LoggingMixin):
-    """
-    Subclass this to make your own parser.  Have a look at
-    `paperless_tesseract.parsers` for inspiration.
-    """
-
-    logging_name = "paperless.parsing"
-
-    def __init__(self, logging_group, progress_callback=None) -> None:
-        super().__init__()
-        self.renew_logging_group()
-        self.logging_group = logging_group
-        self.settings = self.get_settings()
-        settings.SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
-        self.tempdir = Path(
-            tempfile.mkdtemp(prefix="paperless-", dir=settings.SCRATCH_DIR),
-        )
-
-        self.archive_path = None
-        self.text = None
-        self.date: datetime.datetime | None = None
-        self.progress_callback = progress_callback
-
-    def progress(self, current_progress, max_progress) -> None:
-        if self.progress_callback:
-            self.progress_callback(current_progress, max_progress)
-
-    def get_settings(self):  # pragma: no cover
-        """
-        A parser must implement this
-        """
-        raise NotImplementedError
-
-    def read_file_handle_unicode_errors(self, filepath: Path) -> str:
-        """
-        Helper utility for reading from a file, and handling a problem with its
-        unicode, falling back to ignoring the error to remove the invalid bytes
-        """
-        try:
-            text = filepath.read_text(encoding="utf-8")
-        except UnicodeDecodeError as e:
-            self.log.warning(f"Unicode error during text reading, continuing: {e}")
-            text = filepath.read_bytes().decode("utf-8", errors="replace")
-        return text
-
-    def extract_metadata(self, document_path, mime_type):
-        return []
-
-    def get_page_count(self, document_path, mime_type) -> None:
-        return None
-
-    def parse(self, document_path, mime_type, file_name=None):
-        raise NotImplementedError
-
-    def get_archive_path(self):
-        return self.archive_path
-
-    def get_thumbnail(self, document_path, mime_type, file_name=None):
-        """
-        Returns the path to a file we can use as a thumbnail for this document.
-        """
-        raise NotImplementedError
-
-    def get_text(self):
-        return self.text
-
-    def get_date(self) -> datetime.datetime | None:
-        return self.date
-
-    def cleanup(self) -> None:
-        self.log.debug(f"Deleting directory {self.tempdir}")
-        shutil.rmtree(self.tempdir)

@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import re
 from fnmatch import fnmatch
-from fnmatch import translate as fnmatch_translate
 from typing import TYPE_CHECKING
 
 from rest_framework import serializers
@@ -15,6 +14,7 @@ from documents.models import Correspondent
 from documents.models import Document
 from documents.models import DocumentType
 from documents.models import MatchingModel
+from documents.models import OcrTemplate
 from documents.models import StoragePath
 from documents.models import Tag
 from documents.models import Workflow
@@ -31,7 +31,7 @@ logger = logging.getLogger("paperless.matching")
 
 
 def log_reason(
-    matching_model: MatchingModel | WorkflowTrigger,
+    matching_model: MatchingModel | WorkflowTrigger | OcrTemplate,
     document: Document,
     reason: str,
 ) -> None:
@@ -162,7 +162,10 @@ def match_storage_paths(document: Document, classifier: DocumentClassifier, user
     )
 
 
-def matches(matching_model: MatchingModel, document: Document):
+def matches(
+    matching_model: MatchingModel | WorkflowTrigger | OcrTemplate,
+    document: Document,
+) -> bool:
     search_flags = 0
 
     document_content = document.get_effective_content() or ""
@@ -386,7 +389,7 @@ def existing_document_matches_workflow(
 
     # Document tags vs trigger has_tags (any of)
     if has_tags_filter:
-        trigger_has_tag_ids = set(trigger_has_tags_qs.values_list("id", flat=True))
+        trigger_has_tag_ids = {tag.id for tag in trigger_has_tags_qs}
         if not (document_tag_ids & trigger_has_tag_ids):
             # For error message, load the actual tag objects
             return (
@@ -396,7 +399,7 @@ def existing_document_matches_workflow(
 
     # Document tags vs trigger has_all_tags (all of)
     if has_all_tags_filter:
-        required_tag_ids = set(trigger_has_all_tags_qs.values_list("id", flat=True))
+        required_tag_ids = {tag.id for tag in trigger_has_all_tags_qs}
         if not required_tag_ids.issubset(document_tag_ids):
             return (
                 False,
@@ -405,16 +408,17 @@ def existing_document_matches_workflow(
 
     # Document tags vs trigger has_not_tags (none of)
     if has_not_tags_filter:
-        excluded_tag_ids = set(trigger_has_not_tags_qs.values_list("id", flat=True))
+        excluded_tag_ids = {tag.id for tag in trigger_has_not_tags_qs}
         if document_tag_ids & excluded_tag_ids:
             return (
                 False,
                 f"Document tags {list(document.tags.all())} include excluded tags {list(trigger_has_not_tags_qs)}",
             )
 
-    allowed_correspondent_ids = set(
-        trigger.filter_has_any_correspondents.values_list("id", flat=True),
-    )
+    allowed_correspondent_ids = {
+        correspondent.id
+        for correspondent in trigger.filter_has_any_correspondents.all()
+    }
     if (
         allowed_correspondent_ids
         and document.correspondent_id not in allowed_correspondent_ids
@@ -445,9 +449,10 @@ def existing_document_matches_workflow(
             f"Document correspondent {document.correspondent} is excluded by {list(trigger.filter_has_not_correspondents.all())}",
         )
 
-    allowed_document_type_ids = set(
-        trigger.filter_has_any_document_types.values_list("id", flat=True),
-    )
+    allowed_document_type_ids = {
+        document_type.id
+        for document_type in trigger.filter_has_any_document_types.all()
+    }
     if allowed_document_type_ids and (
         document.document_type_id not in allowed_document_type_ids
     ):
@@ -477,9 +482,9 @@ def existing_document_matches_workflow(
             f"Document doc type {document.document_type} is excluded by {list(trigger.filter_has_not_document_types.all())}",
         )
 
-    allowed_storage_path_ids = set(
-        trigger.filter_has_any_storage_paths.values_list("id", flat=True),
-    )
+    allowed_storage_path_ids = {
+        storage_path.id for storage_path in trigger.filter_has_any_storage_paths.all()
+    }
     if allowed_storage_path_ids and (
         document.storage_path_id not in allowed_storage_path_ids
     ):
@@ -546,6 +551,48 @@ def existing_document_matches_workflow(
         )
 
     return (True, None)
+
+
+def _glob_to_portable_regex(pattern: str) -> str:
+    """
+    Translate an fnmatch-style glob into an anchored regex which is accepted by
+    Python, PostgreSQL (ARE), and MariaDB (PCRE).
+
+    fnmatch.translate() can't be used, as its output (`(?s:...)\\Z`) uses syntax
+    PostgreSQL rejects. Supports `*`, `?`, `[seq]` and `[!seq]`.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        c = pattern[i]
+        i += 1
+        if c == "*":
+            out.append(".*")
+        elif c == "?":
+            out.append(".")
+        elif c == "[":
+            j = i
+            if j < n and pattern[j] == "!":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                # No closing bracket, treat as a literal
+                out.append(r"\[")
+            else:
+                body = pattern[i:j]
+                i = j + 1
+                negate = body.startswith("!")
+                if negate:
+                    body = body[1:]
+                body = "".join(f"\\{ch}" if ch in "\\[^" else ch for ch in body)
+                out.append(f"[{'^' if negate else ''}{body}]")
+        else:
+            out.append(re.escape(c))
+    return f"^{''.join(out)}$"
 
 
 def prefilter_documents_by_workflowtrigger(
@@ -628,8 +675,9 @@ def prefilter_documents_by_workflowtrigger(
         documents = documents.annotate(**annotations).filter(custom_field_q)
 
     if trigger.filter_filename:
-        regex = fnmatch_translate(trigger.filter_filename).lstrip("^").rstrip("$")
-        documents = documents.filter(original_filename__iregex=regex)
+        documents = documents.filter(
+            original_filename__iregex=_glob_to_portable_regex(trigger.filter_filename),
+        )
 
     return documents
 
@@ -684,6 +732,7 @@ def document_matches_workflow(
                 trigger_type == WorkflowTrigger.WorkflowTriggerType.DOCUMENT_ADDED
                 or trigger_type == WorkflowTrigger.WorkflowTriggerType.DOCUMENT_UPDATED
                 or trigger_type == WorkflowTrigger.WorkflowTriggerType.SCHEDULED
+                or trigger_type == WorkflowTrigger.WorkflowTriggerType.MANUAL
             ):
                 trigger_matched, reason = existing_document_matches_workflow(
                     document,

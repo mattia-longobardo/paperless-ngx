@@ -74,6 +74,10 @@ _LOCK_BACKOFF_CAP: Final[float] = 10.0  # seconds
 
 T = TypeVar("T")
 
+# Upper bound on autocomplete suggestions. tantivy sizes its collector from the
+# requested limit, so an unbounded value aborts the whole process on allocation.
+MAX_AUTOCOMPLETE_LIMIT = 1000
+
 
 class ViewerGrant(NamedTuple):
     """Direct user and group view grants for a single document.
@@ -528,6 +532,7 @@ class TantivyBackend:
         """
         from documents.models import Document
         from documents.permissions import get_permission_grantees
+        from documents.versioning import latest_version
 
         # Every searchable string is normalized on the way in, and every
         # query string on the way out (_parse_query), so the two agree on
@@ -662,8 +667,9 @@ class TantivyBackend:
         if document.archive_serial_number is not None:
             doc.add_unsigned("asn", document.archive_serial_number)
 
-        if document.page_count is not None:
-            doc.add_unsigned("page_count", document.page_count)
+        page_count = latest_version(document).page_count
+        if page_count is not None:
+            doc.add_unsigned("page_count", page_count)
 
         doc.add_unsigned("num_notes", num_notes)
 
@@ -998,7 +1004,8 @@ class TantivyBackend:
 
         Args:
             term: Prefix to match against autocomplete words
-            limit: Maximum number of suggestions to return
+            limit: Maximum number of suggestions to return, capped at
+                MAX_AUTOCOMPLETE_LIMIT
             user: User for permission filtering (None for no filtering)
 
         Returns:
@@ -1021,7 +1028,7 @@ class TantivyBackend:
             "autocomplete_word",
             normalized_term,
             permission_query,
-            limit,
+            min(limit, MAX_AUTOCOMPLETE_LIMIT),
         )
 
         return [x[0] for x in matches]

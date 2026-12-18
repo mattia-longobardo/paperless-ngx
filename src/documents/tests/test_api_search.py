@@ -25,6 +25,7 @@ from documents.models import Tag
 from documents.models import Workflow
 from documents.search import get_backend
 from documents.search import reset_backend
+from documents.views import DocumentViewSet
 from paperless_mail.models import MailAccount
 from paperless_mail.models import MailRule
 from paperless_testing.dirs import DirectoriesMixin
@@ -47,6 +48,22 @@ class TestDocumentSearchApi(DirectoriesMixin, APITestCase):
     def tearDown(self) -> None:
         reset_backend()
         super().tearDown()
+
+    def test_note_highlights_require_view_note(self) -> None:
+        user = UserFactory()
+        grant_global(user, "view_document")
+        doc = DocumentFactory(title="Reminder", owner=user)
+        Note.objects.create(document=doc, user=self.user, note="Reminder details")
+        get_backend().add_or_update(doc)
+
+        url = "/api/documents/?query=reminder"
+        hit = self.client.get(url).data["results"][0]
+        self.assertIn("details", hit["__search_hit__"]["note_highlights"])
+
+        self.client.force_authenticate(user)
+        hit = self.client.get(url).data["results"][0]
+        self.assertIsNone(hit["__search_hit__"]["note_highlights"])
+        self.assertEqual(hit["notes"], [])
 
     def test_search(self) -> None:
         d1 = Document.objects.create(
@@ -345,38 +362,39 @@ class TestDocumentSearchApi(DirectoriesMixin, APITestCase):
         storage_path = StoragePath.objects.create(name="sp1")
         tag = Tag.objects.create(name="tag")
 
-        matching_doc = Document.objects.create(
-            title="bank statement",
-            content="bank content",
-            checksum="A",
-            correspondent=correspondent,
-            document_type=doc_type,
-            storage_path=storage_path,
-        )
-        matching_doc.tags.add(tag)
+        for checksum, title in (
+            ("A", "bank statement"),
+            ("B", "bank account"),
+            ("C", "credit card"),
+        ):
+            doc = Document.objects.create(
+                title=title,
+                checksum=checksum,
+                correspondent=correspondent,
+                document_type=doc_type,
+                storage_path=storage_path,
+            )
+            doc.tags.add(tag)
+            get_backend().add_or_update(doc)
 
-        get_backend().add_or_update(matching_doc)
-
-        response = self.client.get(
-            "/api/documents/?query=bank&include_selection_data=true",
-        )
+        with mock.patch.object(DocumentViewSet, "selection_data_batch_size", 1):
+            response = self.client.get(
+                "/api/documents/?query=bank&page_size=1&include_selection_data=true",
+            )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertIn("selection_data", response.data)
-
-        selected_correspondent = next(
-            item
-            for item in response.data["selection_data"]["selected_correspondents"]
-            if item["id"] == correspondent.id
-        )
-        selected_tag = next(
-            item
-            for item in response.data["selection_data"]["selected_tags"]
-            if item["id"] == tag.id
-        )
-
-        self.assertEqual(selected_correspondent["document_count"], 1)
-        self.assertEqual(selected_tag["document_count"], 1)
+        self.assertEqual(response.data["count"], 2)
+        self.assertEqual(len(response.data["results"]), 1)
+        for key, pk in (
+            ("selected_correspondents", correspondent.pk),
+            ("selected_document_types", doc_type.pk),
+            ("selected_storage_paths", storage_path.pk),
+            ("selected_tags", tag.pk),
+        ):
+            self.assertEqual(
+                response.data["selection_data"][key],
+                [{"id": pk, "document_count": 2}],
+            )
 
     def test_search_custom_field_ordering(self) -> None:
         custom_field = CustomField.objects.create(
@@ -669,8 +687,8 @@ class TestDocumentSearchApi(DirectoriesMixin, APITestCase):
             content="things i paid for in august",
             pk=2,
             checksum="B",
-            # 1 month, 1 day ago
-            added=timezone.now() - relativedelta(months=1, days=1),
+            # More than 1 month ago, in the search timezone
+            added=timezone.localtime() - relativedelta(months=1, days=7),
         )
         d3 = Document.objects.create(
             title="bank statement 3",
@@ -704,6 +722,10 @@ class TestDocumentSearchApi(DirectoriesMixin, APITestCase):
     @override_settings(
         TIME_ZONE="America/Denver",
     )
+    @time_machine.travel(
+        datetime.datetime(2026, 12, 1, 0, 1, tzinfo=datetime.UTC),
+        tick=False,
+    )
     def test_search_added_in_last_month_timezone_behind(self) -> None:
         """
         GIVEN:
@@ -727,8 +749,8 @@ class TestDocumentSearchApi(DirectoriesMixin, APITestCase):
             content="things i paid for in august",
             pk=2,
             checksum="B",
-            # 1 month, 1 day ago
-            added=timezone.now() - relativedelta(months=1, days=1),
+            # More than 1 month ago, in the search timezone
+            added=timezone.localtime() - relativedelta(months=1, days=7),
         )
         d3 = Document.objects.create(
             title="bank statement 3",
@@ -992,6 +1014,9 @@ class TestDocumentSearchApi(DirectoriesMixin, APITestCase):
         self.assertEqual(len(response.data), 20)
 
         response = self.client.get("/api/search/autocomplete/?term=test&limit=-1")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        response = self.client.get("/api/search/autocomplete/?term=test&limit=null")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
         response = self.client.get("/api/search/autocomplete/")
@@ -2278,6 +2303,15 @@ class TestDocumentSearchApi(DirectoriesMixin, APITestCase):
             page_count=42,
         )
         self._assert_query_finds(doc, "page_count:42")
+
+    def test_search_by_latest_version_page_count(self) -> None:
+        root = DocumentFactory(page_count=2)
+        DocumentFactory(root_document=root, version_index=1, page_count=1)
+        get_backend().add_or_update(root)
+
+        response = self.client.get("/api/documents/", {"query": "page_count:1"})
+        (result,) = response.data["results"]
+        self.assertEqual((result["id"], result["page_count"]), (root.id, 1))
 
     def test_search_by_original_filename(self) -> None:
         """

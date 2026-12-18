@@ -22,15 +22,15 @@ import {
   NgbModal,
   NgbModalRef,
 } from '@ng-bootstrap/ng-bootstrap'
-import { NgxBootstrapIconsModule, allIcons } from 'ngx-bootstrap-icons'
 import { DeviceDetectorService } from 'ngx-device-detector'
-import { Subject, of, throwError } from 'rxjs'
+import { BehaviorSubject, Subject, of, throwError } from 'rxjs'
 import { routes } from 'src/app/app-routing.module'
 import { Correspondent } from 'src/app/data/correspondent'
 import { CustomFieldDataType } from 'src/app/data/custom-field'
 import { CustomFieldInstance } from 'src/app/data/custom-field-instance'
 import { DataType } from 'src/app/data/datatype'
 import { Document, DocumentVersionInfo } from 'src/app/data/document'
+import { DocumentMetadata } from 'src/app/data/document-metadata'
 import { DocumentType } from 'src/app/data/document-type'
 import {
   FILTER_CORRESPONDENT,
@@ -42,6 +42,7 @@ import {
   FILTER_STORAGE_PATH,
 } from 'src/app/data/filter-rule-type'
 import { StoragePath } from 'src/app/data/storage-path'
+import { PaperlessTaskStatus } from 'src/app/data/paperless-task'
 import { Tag } from 'src/app/data/tag'
 import { SETTINGS_KEYS, SuggestionSource } from 'src/app/data/ui-settings'
 import { PermissionsGuard } from 'src/app/guards/permissions.guard'
@@ -60,6 +61,7 @@ import { TagService } from 'src/app/services/rest/tag.service'
 import { UserService } from 'src/app/services/rest/user.service'
 import { SettingsService } from 'src/app/services/settings.service'
 import { ToastService } from 'src/app/services/toast.service'
+import { TaskNotificationService } from 'src/app/services/task-notification.service'
 import { TrashService } from 'src/app/services/trash.service'
 import { WebsocketStatusService } from 'src/app/services/websocket-status.service'
 import { environment } from 'src/environments/environment'
@@ -152,11 +154,7 @@ describe('DocumentDetailComponent', () => {
 
   beforeEach(async () => {
     TestBed.configureTestingModule({
-      imports: [
-        DocumentDetailComponent,
-        RouterModule.forRoot(routes),
-        NgxBootstrapIconsModule.pick(allIcons),
-      ],
+      imports: [DocumentDetailComponent, RouterModule.forRoot(routes)],
       providers: [
         DocumentTitlePipe,
         {
@@ -395,14 +393,12 @@ describe('DocumentDetailComponent', () => {
     expect(component.documentForm.get('title').value).toEqual('Foo Bar')
   })
 
-  it('should update title before doc change if was not updated via debounce', () => {
+  it('should update the title form value without waiting for debounce or blur', () => {
     jest.useFakeTimers()
     initNormally()
-    component.titleInput.value = 'Foo Bar'
-    component.titleInput.inputField.nativeElement.dispatchEvent(
-      new Event('change')
-    )
-    jest.advanceTimersByTime(1000)
+    const input = component.titleInput.inputField.nativeElement
+    input.value = 'Foo Bar'
+    input.dispatchEvent(new Event('input'))
     expect(component.documentForm.get('title').value).toEqual('Foo Bar')
   })
 
@@ -435,7 +431,6 @@ describe('DocumentDetailComponent', () => {
     )
 
     fixture.detectChanges()
-    httpTestingController.expectOne(component.previewUrl()).flush('preview')
 
     expect(getRootSpy).toHaveBeenCalledWith(10)
     expect(navigateSpy).toHaveBeenCalledWith(['documents', 3, 'details'], {
@@ -467,7 +462,6 @@ describe('DocumentDetailComponent', () => {
     )
 
     fixture.detectChanges()
-    httpTestingController.expectOne(component.previewUrl()).flush('preview')
 
     expect(navigateSpy).toHaveBeenCalledWith(['404'], { replaceUrl: true })
   })
@@ -512,8 +506,6 @@ describe('DocumentDetailComponent', () => {
       })
     )
 
-    fixture.detectChanges()
-    httpTestingController.expectOne(component.previewUrl()).flush('preview')
     fixture.detectChanges()
 
     const deleteButtons = fixture.debugElement.queryAll(
@@ -606,6 +598,29 @@ describe('DocumentDetailComponent', () => {
     )
     currentUserCan = true
   })
+
+  it.each([
+    ['tag', 'createTag'],
+    ['document type', 'createDocumentType'],
+    ['correspondent', 'createCorrespondent'],
+    ['storage path', 'createStoragePath'],
+  ] as const)(
+    'should show a toast when creating a %s fails',
+    (type, method) => {
+      initNormally()
+      const toastSpy = jest.spyOn(toastService, 'showError')
+      let openModal: NgbModalRef
+      modalService.activeInstances.subscribe((modal) => (openModal = modal[0]))
+      component[method]('Example')
+      const error = { error: { non_field_errors: ['Duplicate name'] } }
+      openModal.componentInstance.failed.emit(error)
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+      expect(toastSpy).toHaveBeenCalledWith(
+        `Error occurred while creating ${type}.`,
+        error
+      )
+    }
+  )
 
   it('should support creating tag, remove from suggestions', () => {
     initNormally()
@@ -890,31 +905,31 @@ describe('DocumentDetailComponent', () => {
     fixture.detectChanges()
     expect(
       fixture.debugElement
-        .queryAll(By.css('button'))
-        .find((b) => b.nativeElement.textContent === 'Save')
+        .queryAll(By.css('button.btn'))
+        .find((b) => b.nativeElement.textContent.trim() === 'Save')
     ).not.toBeUndefined()
     expect(
       fixture.debugElement
-        .queryAll(By.css('button'))
-        .find((b) => b.nativeElement.textContent === 'Save & close')
+        .queryAll(By.css('button.btn'))
+        .find((b) => b.nativeElement.textContent.trim() === 'Save & close')
     ).not.toBeUndefined()
     expect(
       fixture.debugElement
-        .queryAll(By.css('button'))
-        .find((b) => b.nativeElement.textContent === 'Save & next')
+        .queryAll(By.css('button.btn'))
+        .find((b) => b.nativeElement.textContent.trim() === 'Save & next')
     ).toBeUndefined()
     nextSpy.mockReturnValue(true)
     component.networkActive.set(true)
     fixture.detectChanges()
     expect(
       fixture.debugElement
-        .queryAll(By.css('button'))
-        .find((b) => b.nativeElement.textContent === 'Save & close')
+        .queryAll(By.css('button.btn'))
+        .find((b) => b.nativeElement.textContent.trim() === 'Save & close')
     ).toBeUndefined()
     expect(
       fixture.debugElement
-        .queryAll(By.css('button'))
-        .find((b) => b.nativeElement.textContent === 'Save & next')
+        .queryAll(By.css('button.btn'))
+        .find((b) => b.nativeElement.textContent.trim() === 'Save & next')
     ).not.toBeUndefined()
   })
 
@@ -943,6 +958,20 @@ describe('DocumentDetailComponent', () => {
     const navigateSpy = jest.spyOn(router, 'navigate')
     component.close()
     expect(navigateSpy).toHaveBeenCalledWith(['view', 77])
+  })
+
+  it('should close back to the dashboard even if a saved view is active', () => {
+    initNormally()
+    jest
+      .spyOn(componentRouterService, 'getComponentURLBefore')
+      .mockReturnValue('dashboard')
+    jest
+      .spyOn(documentListViewService, 'activeSavedViewId', 'get')
+      .mockReturnValue(77)
+    const navigateSpy = jest.spyOn(router, 'navigate')
+    component.close()
+    expect(navigateSpy).toHaveBeenCalledWith(['dashboard'])
+    expect(navigateSpy).not.toHaveBeenCalledWith(['view', 77])
   })
 
   it('should not close if e.g. user-cancelled', () => {
@@ -1004,27 +1033,85 @@ describe('DocumentDetailComponent', () => {
     ])
   })
 
-  it('should support reprocess, confirm and close modal after started', () => {
+  it('should queue reprocess, show the task link and close the modal', () => {
+    jest.useFakeTimers()
     initNormally()
     const reprocessSpy = jest.spyOn(documentService, 'reprocessDocuments')
-    reprocessSpy.mockReturnValue(of(true))
+    reprocessSpy.mockReturnValue(of({ result: 'OK', task_id: 'reprocess-1' }))
     let openModal: NgbModalRef
     modalService.activeInstances.subscribe((modal) => (openModal = modal[0]))
     const modalSpy = jest.spyOn(modalService, 'open')
-    const toastSpy = jest.spyOn(toastService, 'showInfo')
+    const toastSpy = jest.spyOn(toastService, 'show')
     component.reprocess()
     const modalCloseSpy = jest.spyOn(openModal, 'close')
     openModal.componentInstance.confirmClicked.next()
     expect(reprocessSpy).toHaveBeenCalledWith({ documents: [doc.id] }, false)
     expect(modalSpy).toHaveBeenCalled()
-    expect(toastSpy).toHaveBeenCalled()
+    expect(toastSpy).not.toHaveBeenCalled()
     expect(modalCloseSpy).toHaveBeenCalled()
+    jest.advanceTimersByTime(400)
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: 'Document reprocessing queued.',
+        actionName: 'View task',
+      })
+    )
+    toastSpy.mock.calls.at(-1)[0].action()
+    expect(router.navigate).toHaveBeenCalledWith(['/tasks'], {
+      queryParams: { task_id: 'reprocess-1' },
+    })
+    expect(modalCloseSpy).toHaveBeenCalled()
+    jest.useRealTimers()
+  })
+
+  it('should run a workflow on the document, confirm and close modal', () => {
+    jest.useFakeTimers()
+    initNormally()
+    const bulkEditSpy = jest.spyOn(documentService, 'bulkEdit')
+    bulkEditSpy.mockReturnValue(of({ result: 'OK', task_id: 'workflow-1' }))
+    let openModal: NgbModalRef
+    modalService.activeInstances.subscribe((modal) => (openModal = modal[0]))
+    const toastSpy = jest.spyOn(toastService, 'show')
+    component.runWorkflow()
+    expect(openModal.componentInstance.singleDocument).toBe(true)
+    expect(openModal.componentInstance.force).toBe(true)
+    const modalCloseSpy = jest.spyOn(openModal, 'close')
+    openModal.componentInstance.workflowId = 5
+    openModal.componentInstance.confirmClicked.next()
+    expect(bulkEditSpy).toHaveBeenCalledWith(
+      { documents: [doc.id] },
+      'run_workflow',
+      { workflow: 5, filter_documents: false }
+    )
+    jest.advanceTimersByTime(400)
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'Workflow queued.' })
+    )
+    expect(modalCloseSpy).toHaveBeenCalled()
+    jest.useRealTimers()
+  })
+
+  it('should apply workflow filters when the single-document checkbox is cleared', () => {
+    initNormally()
+    const bulkEditSpy = jest.spyOn(documentService, 'bulkEdit')
+    bulkEditSpy.mockReturnValue(of({ result: 'OK', task_id: 'workflow-2' }))
+    let openModal: NgbModalRef
+    modalService.activeInstances.subscribe((modal) => (openModal = modal[0]))
+    component.runWorkflow()
+    openModal.componentInstance.workflowId = 5
+    openModal.componentInstance.force = false
+    openModal.componentInstance.confirmClicked.next()
+    expect(bulkEditSpy).toHaveBeenCalledWith(
+      { documents: [doc.id] },
+      'run_workflow',
+      { workflow: 5, filter_documents: true }
+    )
   })
 
   it('should pass remote OCR choice when reprocessing', () => {
     initNormally()
     const reprocessSpy = jest.spyOn(documentService, 'reprocessDocuments')
-    reprocessSpy.mockReturnValue(of(true))
+    reprocessSpy.mockReturnValue(of({ result: 'OK', task_id: 'reprocess-2' }))
     let openModal: NgbModalRef
     modalService.activeInstances.subscribe((modal) => (openModal = modal[0]))
     component.reprocess()
@@ -1069,7 +1156,7 @@ describe('DocumentDetailComponent', () => {
 
   it('should support password-protected PDFs with a password field', () => {
     initNormally()
-    component.onError({ name: 'PasswordException' }) // normally dispatched by pdf viewer
+    component.onError(Object.assign(new Error(), { name: 'PasswordException' }))
     expect(component.requiresPassword).toBeTruthy()
     fixture.detectChanges()
     expect(
@@ -1083,7 +1170,7 @@ describe('DocumentDetailComponent', () => {
   it('should support Enter key in password field', () => {
     initNormally()
     component.metadata.set({ has_archive_version: true })
-    component.onError({ name: 'PasswordException' }) // normally dispatched by pdf viewer
+    component.onError(Object.assign(new Error(), { name: 'PasswordException' }))
     fixture.detectChanges()
     expect(component.password).toBeUndefined()
     const pwField = fixture.debugElement.query(By.css('input[type=password]'))
@@ -1106,6 +1193,31 @@ describe('DocumentDetailComponent', () => {
     component.pdfPreviewLoaded({ numPages: 1000 } as any)
     expect(component.previewNumPages()).toEqual(1000)
     expect(component.previewLoaded()).toBeTruthy()
+  })
+
+  it('should replace the PDF loading spinner with an error until the preview reloads', () => {
+    initNormally()
+    component.metadata.set({ has_archive_version: true })
+    fixture.detectChanges()
+
+    fixture.debugElement
+      .query(By.css('pngx-pdf-viewer'))
+      .triggerEventHandler('loadError', new Error('Network error'))
+    fixture.detectChanges()
+
+    expect(
+      fixture.debugElement.query(By.css('.thumb-preview.fade'))
+    ).not.toBeNull()
+    expect(
+      fixture.debugElement.query(By.css('.pdf-viewer-container [role="alert"]'))
+        .nativeElement.textContent
+    ).toContain('Error loading the PDF preview.')
+
+    component.pdfPreviewLoaded({ numPages: 1 } as any)
+    fixture.detectChanges()
+    expect(
+      fixture.debugElement.query(By.css('.pdf-viewer-container [role="alert"]'))
+    ).toBeNull()
   })
 
   it('should support zoom controls', () => {
@@ -1319,7 +1431,6 @@ describe('DocumentDetailComponent', () => {
     const metadataSpy = jest.spyOn(documentService, 'getMetadata')
     metadataSpy.mockReturnValue(of({ has_archive_version: true }))
     initNormally()
-    httpTestingController.expectOne(component.previewUrl()).flush('preview')
 
     expect(metadataSpy).toHaveBeenCalledWith(doc.id, null)
 
@@ -1335,7 +1446,7 @@ describe('DocumentDetailComponent', () => {
       .mockReturnValue(of({ content: 'root' } as Document))
 
     component.selectVersion(doc.id)
-    httpTestingController.expectOne('preview-root').flush('root')
+    httpTestingController.expectNone('preview-root')
 
     expect(metadataSpy).toHaveBeenCalledWith(doc.id, doc.id)
   })
@@ -1473,6 +1584,40 @@ describe('DocumentDetailComponent', () => {
       .query(By.directive(CustomFieldsDropdownComponent))
       .triggerEventHandler('created')
     expect(refreshSpy).toHaveBeenCalled()
+  })
+
+  it('should disable Suggest while opening or switching documents', () => {
+    settingsService.set(SETTINGS_KEYS.DOCUMENT_EDITING_AUTO_SUGGEST, false)
+    const routeParams = new BehaviorSubject(
+      convertToParamMap({ id: doc.id, section: 'details' })
+    )
+    const initialDocument = new Subject<Document>()
+    const nextDocument = new Subject<Document>()
+    jest.spyOn(activatedRoute, 'paramMap', 'get').mockReturnValue(routeParams)
+    jest
+      .spyOn(documentService, 'get')
+      .mockReturnValueOnce(initialDocument)
+      .mockReturnValueOnce(nextDocument)
+    jest.spyOn(openDocumentsService, 'getOpenDocument').mockReturnValue(null)
+    jest.spyOn(openDocumentsService, 'openDocument').mockReturnValue(of(true))
+
+    const suggestDisabled = () => {
+      fixture.detectChanges()
+      const button: HTMLButtonElement = fixture.debugElement.query(
+        By.css('button[aria-label="Suggest"]')
+      ).nativeElement
+      return button.disabled
+    }
+
+    expect(suggestDisabled()).toBe(true)
+    initialDocument.next({ ...doc })
+    expect(suggestDisabled()).toBe(false)
+
+    const nextId = doc.id + 1
+    routeParams.next(convertToParamMap({ id: nextId, section: 'details' }))
+    expect(suggestDisabled()).toBe(true)
+    nextDocument.next({ ...doc, id: nextId })
+    expect(suggestDisabled()).toBe(false)
   })
 
   it('should get suggestions', () => {
@@ -1900,6 +2045,283 @@ describe('DocumentDetailComponent', () => {
     expect(toastSpy).toHaveBeenCalledWith('Document reloaded.')
   })
 
+  it('should queue a chosen zone OCR template on the selected version', () => {
+    component.documentId.set(doc.id)
+    component.document.set({ ...doc, versions: docVersions })
+    component.selectedVersionId.set(10)
+    jest
+      .spyOn(documentService, 'runZoneOcr')
+      .mockReturnValue(of({ result: 'OK', task_id: 'zone-ocr-task' }))
+    const loadSpy = jest
+      .spyOn(component as any, 'loadDocument')
+      .mockImplementation(() => {})
+    const notifySpy = jest.spyOn(component.docChangeNotifier, 'next')
+    const queued = jest.spyOn(
+      TestBed.inject(TaskNotificationService),
+      'showQueued'
+    )
+    const modalSpy = jest.spyOn(modalService, 'open')
+
+    component.runZoneOcrWithOptions()
+    const dialog = modalSpy.mock.results[0].value.componentInstance
+    expect(dialog.message).toBe(
+      'Fields filled by the template will be overwritten.'
+    )
+    dialog.template = 3
+    dialog.confirmClicked.emit()
+
+    expect(documentService.runZoneOcr).toHaveBeenCalledWith(doc.id, 3, 10)
+    expect(queued).toHaveBeenCalledWith('zone-ocr-task', 'Zone OCR queued.', {
+      content: 'Zone OCR completed.',
+    })
+    expect(notifySpy).not.toHaveBeenCalled()
+    expect(loadSpy).not.toHaveBeenCalled()
+    expect(component.zoneOcrRunning()).toBe(false)
+    expect(component.networkActive()).toBe(false)
+  })
+
+  it('should queue matching templates on the latest version without a dialog', () => {
+    component.documentId.set(doc.id)
+    component.document.set({ ...doc, versions: docVersions })
+    component.selectedVersionId.set(12)
+    jest.spyOn(component as any, 'loadDocument').mockImplementation(() => {})
+    const runSpy = jest.spyOn(documentService, 'runZoneOcr')
+    const queued = jest.spyOn(
+      TestBed.inject(TaskNotificationService),
+      'showQueued'
+    )
+    const modalSpy = jest.spyOn(modalService, 'open')
+
+    runSpy.mockReturnValueOnce(
+      of({ result: 'OK', task_id: 'matching-zone-ocr' })
+    )
+    component.runZoneOcr()
+    expect(modalSpy).not.toHaveBeenCalled()
+    expect(runSpy).toHaveBeenCalledWith(doc.id, null, null)
+    expect(queued).toHaveBeenCalledWith(
+      'matching-zone-ocr',
+      'Zone OCR queued.',
+      { content: 'Zone OCR completed.' }
+    )
+    expect(component.zoneOcrRunning()).toBe(false)
+    expect(component.networkActive()).toBe(false)
+  })
+
+  it('should discard confirmed local edits after OCR is queued', () => {
+    component.documentId.set(doc.id)
+    component.document.set({ ...doc, __changedFields: ['title'] })
+    component.documentForm.patchValue({ title: 'Unsaved title' })
+    jest
+      .spyOn(documentService, 'runZoneOcr')
+      .mockReturnValue(of({ result: 'OK', task_id: 'zone-ocr-task' }))
+    const modalSpy = jest.spyOn(modalService, 'open')
+    const load = jest
+      .spyOn(component as any, 'loadDocument')
+      .mockImplementation(() => {})
+    component.runZoneOcr()
+    modalSpy.mock.results[0].value.componentInstance.confirm()
+    expect(load).toHaveBeenCalledWith(doc.id, true, expect.any(Function))
+    load.mock.calls[0][2]()
+    expect(component.zoneOcrRunning()).toBe(false)
+    expect(component.networkActive()).toBe(false)
+  })
+
+  it('should handle task completion before the queue response', () => {
+    jest.useFakeTimers()
+    component.documentId.set(doc.id)
+    component.document.set({ ...doc, __changedFields: [] })
+    const pending = new Subject<any>()
+    jest.spyOn(documentService, 'runZoneOcr').mockReturnValue(pending)
+    const notifications = TestBed.inject(TaskNotificationService)
+    const toast = jest.spyOn(toastService, 'show')
+    component.runZoneOcr()
+    notifications.complete({
+      task_id: 'fast-zone-ocr',
+      operation: 'run_zone_ocr',
+      status: PaperlessTaskStatus.Success,
+    })
+    pending.next({ result: 'OK', task_id: 'fast-zone-ocr' })
+    expect(toast).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: 'task-fast-zone-ocr',
+        content: 'Zone OCR completed.',
+      })
+    )
+    expect(component.networkActive()).toBe(false)
+    pending.complete()
+  })
+
+  it('should refresh queued OCR changes through document update events', () => {
+    initNormally()
+    jest
+      .spyOn(documentService, 'runZoneOcr')
+      .mockReturnValue(of({ result: 'OK', task_id: 'zone-ocr-task' }))
+    const load = jest
+      .spyOn(component as any, 'loadDocument')
+      .mockImplementation(() => {})
+    component.runZoneOcr()
+    expect(load).not.toHaveBeenCalled()
+    expect(component.networkActive()).toBe(false)
+
+    TestBed.inject(WebsocketStatusService).onDocumentUpdated().next({
+      document_id: doc.id,
+      modified: '2026-02-17T00:00:00Z',
+    })
+    expect(load).toHaveBeenCalledWith(doc.id, true)
+  })
+
+  it('should protect edits made after OCR was queued from its document update', () => {
+    initNormally()
+    jest
+      .spyOn(documentService, 'runZoneOcr')
+      .mockReturnValue(of({ result: 'OK', task_id: 'zone-ocr-task' }))
+    component.runZoneOcr()
+    component.documentForm.patchValue({ title: 'New local edit' })
+    jest.spyOn(openDocumentsService, 'isDirty').mockReturnValue(true)
+    const conflict = jest
+      .spyOn(component as any, 'showIncomingUpdateModal')
+      .mockImplementation(() => {})
+    const load = jest
+      .spyOn(component as any, 'loadDocument')
+      .mockImplementation(() => {})
+    TestBed.inject(WebsocketStatusService).onDocumentUpdated().next({
+      document_id: doc.id,
+      modified: '2026-02-17T00:00:00Z',
+    })
+    expect(conflict).toHaveBeenCalled()
+    expect(load).not.toHaveBeenCalled()
+    expect(component.documentForm.get('title').value).toBe('New local edit')
+  })
+
+  it('should confirm before running zone OCR over unsaved changes', () => {
+    component.documentId.set(doc.id)
+    component.document.set({ ...doc, __changedFields: ['title'] })
+    component.documentForm.patchValue({ title: 'Unsaved title' })
+    const runSpy = jest.spyOn(documentService, 'runZoneOcr')
+    const modalSpy = jest.spyOn(modalService, 'open')
+
+    component.runZoneOcr()
+
+    const modal = modalSpy.mock.results[0].value
+    expect(modal.componentInstance.message).toBe(
+      'Running Zone OCR will discard them.'
+    )
+    expect(runSpy).not.toHaveBeenCalled()
+    modal.componentInstance.cancel()
+    expect(runSpy).not.toHaveBeenCalled()
+    expect(component.documentForm.get('title').value).toBe('Unsaved title')
+    expect(component.zoneOcrRunning()).toBe(false)
+  })
+
+  it('should warn about unsaved changes in the zone OCR options dialog', () => {
+    component.documentId.set(doc.id)
+    component.document.set({ ...doc, __changedFields: ['title'] })
+    const runSpy = jest.spyOn(documentService, 'runZoneOcr')
+    const modalSpy = jest.spyOn(modalService, 'open')
+
+    component.runZoneOcrWithOptions()
+
+    const dialog = modalSpy.mock.results[0].value.componentInstance
+    expect(dialog.message).toBe('Running Zone OCR will discard them.')
+    expect(dialog.btnClass).toBe('btn-warning')
+    dialog.cancel()
+    expect(runSpy).not.toHaveBeenCalled()
+    component.networkActive.set(true)
+    component.runZoneOcrWithOptions()
+    expect(modalSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('should not allow saving or a second zone OCR request while queueing', () => {
+    component.documentId.set(doc.id)
+    component.document.set({
+      ...doc,
+      versions: docVersions,
+      __changedFields: ['title'],
+    })
+    component.selectedVersionId.set(doc.id)
+    const pending = new Subject<any>()
+    const runSpy = jest
+      .spyOn(documentService, 'runZoneOcr')
+      .mockReturnValue(pending)
+    const modalSpy = jest.spyOn(modalService, 'open')
+
+    component.runZoneOcr()
+    modalSpy.mock.results[0].value.componentInstance.confirmClicked.emit()
+
+    expect(runSpy).toHaveBeenCalledWith(doc.id, null, doc.id)
+    expect(component.zoneOcrRunning()).toBe(true)
+    expect(component.networkActive()).toBe(true)
+    const saveSpy = jest.spyOn(documentService, 'patch')
+    component.save()
+    expect(saveSpy).not.toHaveBeenCalled()
+    component.runZoneOcr()
+    expect(modalSpy).toHaveBeenCalledTimes(1)
+    expect(runSpy).toHaveBeenCalledTimes(1)
+    pending.error(new Error('failed'))
+    expect(component.zoneOcrRunning()).toBe(false)
+    expect(component.networkActive()).toBe(false)
+    expect(component.document().__changedFields).toEqual(['title'])
+  })
+
+  it('should not reload after zone OCR if another document is open', () => {
+    component.documentId.set(doc.id)
+    component.document.set({ ...doc, __changedFields: [] })
+    const pending = new Subject<any>()
+    jest.spyOn(documentService, 'runZoneOcr').mockReturnValue(pending)
+    const loadSpy = jest.spyOn(component as any, 'loadDocument')
+
+    component.runZoneOcr()
+    component.documentId.set(99)
+    pending.next({ result: 'OK', task_id: 'zone-ocr-task' })
+
+    expect(loadSpy).not.toHaveBeenCalled()
+    expect(component.zoneOcrRunning()).toBe(false)
+    pending.complete()
+  })
+
+  it('should keep unsaved changes when zone OCR is skipped', () => {
+    component.documentId.set(doc.id)
+    component.document.set({ ...doc, __changedFields: ['title'] })
+    component.documentForm.patchValue({ title: 'Unsaved title' })
+    const modalSpy = jest.spyOn(modalService, 'open')
+    jest
+      .spyOn(documentService, 'runZoneOcr')
+      .mockReturnValue(of({ result: 'skipped', reason: 'no_template' }))
+    const loadSpy = jest.spyOn(component as any, 'loadDocument')
+    const infoSpy = jest.spyOn(toastService, 'showInfo')
+
+    component.runZoneOcr()
+    modalSpy.mock.results[0].value.componentInstance.confirm()
+
+    expect(loadSpy).not.toHaveBeenCalled()
+    expect(component.documentForm.get('title').value).toBe('Unsaved title')
+    expect(component.zoneOcrRunning()).toBe(false)
+    expect(component.networkActive()).toBe(false)
+    expect(infoSpy).toHaveBeenCalledWith(
+      expect.stringContaining('No OCR template applies to this document.'),
+      10000
+    )
+  })
+
+  it('should show an error when zone OCR fails', () => {
+    component.document.set(doc)
+    jest
+      .spyOn(documentService, 'runZoneOcr')
+      .mockReturnValue(throwError(() => new Error('nope')))
+    const loadSpy = jest.spyOn(component as any, 'loadDocument')
+    const errorSpy = jest.spyOn(toastService, 'showError')
+
+    component.runZoneOcr()
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      'Error running zone OCR.',
+      expect.any(Error)
+    )
+    expect(loadSpy).not.toHaveBeenCalled()
+    expect(component.zoneOcrRunning()).toBe(false)
+    expect(component.networkActive()).toBe(false)
+  })
+
   it('should change preview element by render type', () => {
     initNormally()
     component.document.update((document) => ({
@@ -1953,10 +2375,12 @@ describe('DocumentDetailComponent', () => {
   })
 
   it('should support pdf editor, handle error', () => {
+    jest.useFakeTimers()
     let modal: NgbModalRef
     modalService.activeInstances.subscribe((m) => (modal = m[0]))
     const closeSpy = jest.spyOn(openDocumentsService, 'closeDocument')
     const errorSpy = jest.spyOn(toastService, 'showError')
+    const queuedToastSpy = jest.spyOn(toastService, 'show')
     initNormally()
     component.selectedVersionId.set(10)
     component.editPdf()
@@ -1975,6 +2399,7 @@ describe('DocumentDetailComponent', () => {
       update_document: false,
       include_metadata: true,
       source_mode: 'explicit_selection',
+      from_webui: true,
     })
     req.error(new ErrorEvent('failed'))
     expect(errorSpy).toHaveBeenCalled()
@@ -1987,13 +2412,21 @@ describe('DocumentDetailComponent', () => {
     req = httpTestingController.expectOne(
       `${environment.apiBaseUrl}documents/edit_pdf/`
     )
-    req.flush(true)
-    expect(closeSpy).toHaveBeenCalled()
+    req.flush({ result: 'OK', task_id: 'edit-pdf-1' })
+    jest.advanceTimersByTime(400)
+    expect(closeSpy).not.toHaveBeenCalled()
+    expect(queuedToastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'PDF edit queued.' })
+    )
+    jest.useRealTimers()
   })
 
   it('should support removing password protection from pdfs', () => {
+    jest.useFakeTimers()
     let modal: NgbModalRef
     modalService.activeInstances.subscribe((m) => (modal = m[0]))
+    const closeSpy = jest.spyOn(openDocumentsService, 'closeDocument')
+    const queuedToastSpy = jest.spyOn(toastService, 'show')
     initNormally()
     component.selectedVersionId.set(10)
     component.password = 'secret'
@@ -2014,8 +2447,15 @@ describe('DocumentDetailComponent', () => {
       include_metadata: false,
       delete_original: true,
       source_mode: 'explicit_selection',
+      from_webui: true,
     })
-    req.flush(true)
+    req.flush({ result: 'OK', task_id: 'remove-password-1' })
+    jest.advanceTimersByTime(400)
+    expect(closeSpy).not.toHaveBeenCalled()
+    expect(queuedToastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'Password removal queued.' })
+    )
+    jest.useRealTimers()
   })
 
   it('should require the current password before removing it', () => {
@@ -2067,9 +2507,9 @@ describe('DocumentDetailComponent', () => {
     const req = httpTestingController.expectOne(
       `${environment.apiBaseUrl}documents/remove_password/`
     )
-    req.flush(true)
+    req.flush({ result: 'OK', task_id: 'remove-password-2' })
 
-    expect(refreshSpy).toHaveBeenCalledWith(doc.id)
+    expect(refreshSpy).not.toHaveBeenCalled()
   })
 
   it('should support keyboard shortcuts', () => {
@@ -2123,8 +2563,12 @@ describe('DocumentDetailComponent', () => {
   it('selectVersion should update preview and handle preview failures', () => {
     const previewSpy = jest.spyOn(documentService, 'getPreviewUrl')
     initNormally()
-    httpTestingController.expectOne(component.previewUrl()).flush('preview')
 
+    jest
+      .spyOn(documentService, 'getMetadata')
+      .mockReturnValue(
+        of({ has_archive_version: false, original_mime_type: 'text/plain' })
+      )
     previewSpy.mockReturnValueOnce('preview-version')
     jest.spyOn(documentService, 'getThumbUrl').mockReturnValue('thumb-version')
     jest
@@ -2154,7 +2598,6 @@ describe('DocumentDetailComponent', () => {
 
   it('selectVersion should show toast if version content retrieval fails', () => {
     initNormally()
-    httpTestingController.expectOne(component.previewUrl()).flush('preview')
 
     jest.spyOn(documentService, 'getPreviewUrl').mockReturnValue('preview-ok')
     jest.spyOn(documentService, 'getThumbUrl').mockReturnValue('thumb-ok')
@@ -2168,7 +2611,7 @@ describe('DocumentDetailComponent', () => {
     const toastSpy = jest.spyOn(toastService, 'showError')
 
     component.selectVersion(10)
-    httpTestingController.expectOne('preview-ok').flush('preview text')
+    httpTestingController.expectNone('preview-ok')
 
     expect(toastSpy).toHaveBeenCalledWith(
       'Error retrieving version content',
@@ -2211,7 +2654,7 @@ describe('DocumentDetailComponent', () => {
       .spyOn(documentService, 'get')
       .mockReturnValueOnce(version10Content)
       .mockReturnValueOnce(of({ content: 'version 12 content' } as Document))
-    const version10Metadata = new Subject<any>()
+    const version10Metadata = new Subject<DocumentMetadata>()
     jest
       .spyOn(documentService, 'getMetadata')
       .mockReturnValueOnce(version10Metadata)
@@ -2220,20 +2663,17 @@ describe('DocumentDetailComponent', () => {
     component.selectVersion(10)
     component.selectVersion(12)
     version10Content.next({ content: 'version 10 content' } as Document)
-    version10Metadata.next({ lang: 'en' })
+    version10Metadata.next({ lang: 'en', original_mime_type: 'text/plain' })
 
     expect(component.documentForm.get('content').value).toEqual(
       'version 12 content'
     )
     expect(component.store.value.content).toEqual('version 12 content')
     expect(component.metadata().lang).toEqual('de')
-    expect(
-      httpTestingController.expectOne(component.previewUrl()).cancelled
-    ).toBeFalsy()
-    expect(
-      httpTestingController.match((req) => req.url.includes('version=10'))[0]
-        ?.cancelled
-    ).toBeTruthy()
+    httpTestingController.expectNone(component.previewUrl())
+    httpTestingController.expectNone(
+      documentService.getPreviewUrl(doc.id, false, 10)
+    )
   })
 
   it('should confirm before discarding unsaved content edits when switching versions', () => {
@@ -2454,9 +2894,6 @@ describe('DocumentDetailComponent', () => {
 
   it('should try to render tiff and show error if failed', () => {
     initNormally()
-    // just the text request
-    httpTestingController.expectOne(component.previewUrl())
-
     // invalid tiff
     component['tryRenderTiff']()
     httpTestingController
@@ -2641,14 +3078,36 @@ describe('DocumentDetailComponent', () => {
     ).toEqual([10])
   })
 
-  it('should set previewText', () => {
+  it('should skip the text request when the preview uses an archived PDF', () => {
+    jest
+      .spyOn(documentService, 'getMetadata')
+      .mockReturnValue(
+        of({ has_archive_version: true, original_mime_type: 'text/plain' })
+      )
     initNormally()
+    httpTestingController.expectNone(component.previewUrl())
+  })
+
+  it('should fetch preview text after metadata resolves', () => {
+    const metadata = new Subject<DocumentMetadata>()
+    jest.spyOn(documentService, 'getMetadata').mockReturnValue(metadata)
+    initNormally()
+    httpTestingController.expectNone(component.previewUrl())
+    metadata.next({
+      has_archive_version: false,
+      original_mime_type: 'text/plain',
+    })
     const previewText = 'Hello world, this is a test'
     httpTestingController.expectOne(component.previewUrl()).flush(previewText)
     expect(component.previewText()).toEqual(previewText)
   })
 
   it('should set previewText to error message if preview fails', () => {
+    jest
+      .spyOn(documentService, 'getMetadata')
+      .mockReturnValue(
+        of({ has_archive_version: false, original_mime_type: 'text/plain' })
+      )
     initNormally()
     httpTestingController
       .expectOne(component.previewUrl())

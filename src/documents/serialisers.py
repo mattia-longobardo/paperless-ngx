@@ -5,9 +5,9 @@ import math
 import re
 from datetime import datetime
 from datetime import timedelta
-from decimal import Decimal
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import NotRequired
 from typing import TypedDict
 
 import magic
@@ -16,13 +16,12 @@ from django.contrib.auth.models import Group
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
-from django.core.validators import DecimalValidator
 from django.core.validators import EmailValidator
 from django.core.validators import MaxLengthValidator
 from django.core.validators import MaxValueValidator
 from django.core.validators import MinValueValidator
-from django.core.validators import RegexValidator
 from django.core.validators import integer_validator
+from django.db import transaction
 from django.db.models import Count
 from django.db.models import Q
 from django.db.models.functions import Lower
@@ -62,6 +61,8 @@ from documents.models import DocumentBarcode
 from documents.models import DocumentType
 from documents.models import MatchingModel
 from documents.models import Note
+from documents.models import OcrTemplate
+from documents.models import OcrTemplateZone
 from documents.models import PaperlessTask
 from documents.models import SavedView
 from documents.models import SavedViewFilterRule
@@ -85,16 +86,23 @@ from documents.permissions import get_document_count_filter_for_user
 from documents.permissions import get_permission_grantees
 from documents.permissions import has_perms_owner_aware
 from documents.permissions import permitted_document_ids
+from documents.permissions import permitted_object_ids
 from documents.permissions import restrict_queryset_to_visible
 from documents.permissions import set_permissions_for_objects
 from documents.regex import validate_regex_pattern
 from documents.templating.filepath import validate_filepath_template_and_render
 from documents.templating.utils import convert_format_str_to_template_format
 from documents.templating.workflows import validate_workflow_template
+from documents.validators import monetary_validator
 from documents.validators import uri_validator
 from documents.validators import url_validator
 from documents.versioning import has_prefetched_effective_content
+from documents.versioning import latest_version_content_prefetch
 from documents.versioning import sort_versions_newest_first
+from documents.versioning import version_metadata_prefetch
+from documents.zone_ocr import OCR_SUPPORTED_FIELD_TYPES
+from documents.zone_ocr import ZoneOcrSkipReason
+from documents.zone_ocr import field_key
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -105,6 +113,10 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger("paperless.serializers")
+
+# How much of an upload is read to detect its type. libmagic examines at most
+# 7 MiB (its default bytes_max), so this is more than it will ever look at.
+_MIME_SNIFF_BYTES = 8 * 1024 * 1024
 
 
 # https://www.django-rest-framework.org/api-guide/serializers/#example
@@ -168,36 +180,29 @@ class DocumentUpdateFieldsModelSerializer(DynamicFieldsModelSerializer):
         return instance
 
 
-class MatchingModelSerializer(serializers.ModelSerializer[Any]):
-    document_count = serializers.IntegerField(read_only=True)
-
-    def get_slug(self, obj) -> str:
-        return slugify(obj.name)
-
-    slug = SerializerMethodField()
-
-    def validate(self, data):
+# Name and owner uniqueness and match regex validation for models with a name,
+# an owner and match rules. A comment, not a docstring, so it stays out of the
+# API schema descriptions of every serializer built on it.
+class MatchRuleSerializer(serializers.ModelSerializer[Any]):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         # TODO: remove pending https://github.com/encode/django-rest-framework/issues/7173
-        name = data.get(
-            "name",
-            self.instance.name if hasattr(self.instance, "name") else None,
-        )
+        name = attrs.get("name", getattr(self.instance, "name", None))
         owner = (
-            data["owner"]
-            if "owner" in data
+            attrs["owner"]
+            if "owner" in attrs
             else self.user
             if hasattr(self, "user")
             else None
         )
-        pk = self.instance.pk if hasattr(self.instance, "pk") else None
-        if ("name" in data or "owner" in data) and self.Meta.model.objects.filter(
+        pk = getattr(self.instance, "pk", None)
+        if ("name" in attrs or "owner" in attrs) and self.Meta.model.objects.filter(
             name=name,
             owner=owner,
         ).exclude(pk=pk).exists():
             raise serializers.ValidationError(
                 {"error": "Object violates owner / name unique constraint"},
             )
-        return data
+        return attrs
 
     def validate_match(self, match):
         if (
@@ -212,6 +217,15 @@ class MatchingModelSerializer(serializers.ModelSerializer[Any]):
                     "Invalid regular expression, see log for details.",
                 )
         return match
+
+
+class MatchingModelSerializer(MatchRuleSerializer):
+    document_count = serializers.IntegerField(read_only=True)
+
+    def get_slug(self, obj) -> str:
+        return slugify(obj.name)
+
+    slug = SerializerMethodField()
 
 
 class SetPermissionsMixin:
@@ -436,7 +450,19 @@ class OwnedObjectSerializer(
 
     def validate_unique_together(self, validated_data, instance=None) -> None:
         # workaround for https://github.com/encode/django-rest-framework/issues/9358
-        if "owner" in validated_data and "name" in self.Meta.fields:
+        if "name" not in self.Meta.fields:
+            return
+        if instance is not None:
+            owner = validated_data.get("owner", instance.owner)
+            if owner == instance.owner and (
+                validated_data.get("name", instance.name) == instance.name
+            ):
+                # Nothing the constraint covers changes, and rows saved before it
+                # was enforced can already be duplicates
+                return
+            # An update that does not mention the owner keeps the current one
+            validated_data = {**validated_data, "owner": owner}
+        if "owner" in validated_data:
             name = validated_data.get("name", instance.name if instance else None)
             objects = (
                 self.Meta.model.objects.exclude(pk=instance.pk)
@@ -536,43 +562,6 @@ class DocumentTypeSerializer(MatchingModelSerializer, OwnedObjectSerializer):
         )
 
 
-class DeprecatedColors:
-    COLOURS = (
-        (1, "#a6cee3"),
-        (2, "#1f78b4"),
-        (3, "#b2df8a"),
-        (4, "#33a02c"),
-        (5, "#fb9a99"),
-        (6, "#e31a1c"),
-        (7, "#fdbf6f"),
-        (8, "#ff7f00"),
-        (9, "#cab2d6"),
-        (10, "#6a3d9a"),
-        (11, "#b15928"),
-        (12, "#000000"),
-        (13, "#cccccc"),
-    )
-
-
-@extend_schema_field(
-    serializers.ChoiceField(
-        choices=DeprecatedColors.COLOURS,
-    ),
-)
-class ColorField(serializers.Field):
-    def to_internal_value(self, data):
-        for id, color in DeprecatedColors.COLOURS:
-            if id == data:
-                return color
-        raise serializers.ValidationError
-
-    def to_representation(self, value):
-        for id, color in DeprecatedColors.COLOURS:
-            if color == value:
-                return id
-        return 1
-
-
 class TagSerializer(MatchingModelSerializer, OwnedObjectSerializer):
     def get_text_color(self, obj) -> str:
         try:
@@ -589,7 +578,7 @@ class TagSerializer(MatchingModelSerializer, OwnedObjectSerializer):
 
     text_color = serializers.SerializerMethodField()
 
-    # map to treenode's tn_parent
+    # Preserve the public API parent field.
     parent = serializers.PrimaryKeyRelatedField(
         queryset=Tag.objects.all(),
         allow_null=True,
@@ -692,7 +681,9 @@ class TagSerializer(MatchingModelSerializer, OwnedObjectSerializer):
                 self.instance.clean()
             except ValidationError as e:
                 logger.debug("Tag parent validation failed: %s", e)
-                raise e
+                raise serializers.ValidationError(
+                    {"parent": e.message_dict["tn_parent"]},
+                ) from e
             finally:
                 self.instance.tn_parent = original_parent
         else:
@@ -702,7 +693,9 @@ class TagSerializer(MatchingModelSerializer, OwnedObjectSerializer):
                 temp.clean()
             except ValidationError as e:
                 logger.debug("Tag parent validation failed: %s", e)
-                raise e
+                raise serializers.ValidationError(
+                    {"parent": e.message_dict["tn_parent"]},
+                ) from e
 
         return super().validate(attrs)
 
@@ -900,17 +893,7 @@ class CustomFieldInstanceSerializer(serializers.ModelSerializer[CustomFieldInsta
                 field.data_type == CustomField.FieldDataType.MONETARY
                 and data["value"] != ""
             ):
-                try:
-                    # First try to validate as a number from legacy format
-                    DecimalValidator(max_digits=12, decimal_places=2)(
-                        Decimal(str(data["value"])),
-                    )
-                except Exception:
-                    # If that fails, try to validate as a monetary string
-                    RegexValidator(
-                        regex=r"^[A-Z]{3}-?\d+(\.\d{1,2})$",
-                        message="Must be a two-decimal number with optional currency code e.g. GBP123.45",
-                    )(data["value"])
+                monetary_validator(data["value"])
             elif field.data_type == CustomField.FieldDataType.STRING:
                 MaxLengthValidator(limit_value=128)(data["value"])
             elif field.data_type == CustomField.FieldDataType.SELECT:
@@ -967,8 +950,17 @@ class NotesSerializer(serializers.ModelSerializer[Note]):
 
     class Meta:
         model = Note
-        fields = ["id", "note", "created", "user"]
+        fields = ["id", "note", "format", "created", "user"]
         ordering = ["-created"]
+
+
+class NoteCreateSerializer(serializers.Serializer[dict[str, Any]]):
+    note = serializers.CharField()
+    format = serializers.ChoiceField(
+        choices=Note.Format.choices,
+        default=Note.Format.PLAIN,
+        required=False,
+    )
 
 
 def _get_viewable_duplicates(
@@ -995,6 +987,7 @@ class DuplicateDocumentSummarySerializer(serializers.Serializer[dict[str, Any]])
 
 class _DocumentVersionInfo(TypedDict):
     id: int
+    version_index: int | None
     added: datetime
     version_label: str | None
     checksum: str | None
@@ -1004,6 +997,7 @@ class _DocumentVersionInfo(TypedDict):
 class DocumentVersionInfoSerializer(serializers.Serializer[_DocumentVersionInfo]):
     id = serializers.IntegerField()
     added = serializers.DateTimeField()
+    version_index = serializers.IntegerField(allow_null=True)
     version_label = serializers.CharField(required=False, allow_null=True)
     checksum = serializers.CharField(required=False, allow_null=True)
     is_root = serializers.BooleanField()
@@ -1052,6 +1046,11 @@ class DocumentSerializer(
         allow_null=True,
         required=False,
     )
+
+    @property
+    def can_view_notes(self) -> bool:
+        user = getattr(self.context.get("request"), "user", self.user)
+        return user is not None and user.has_perm("documents.view_note")
 
     def get_page_count(self, obj) -> int | None:
         # Like content versions get their own page count from the newest version,
@@ -1109,6 +1108,7 @@ class DocumentSerializer(
             return {
                 "id": doc.id,
                 "added": doc.added,
+                "version_index": doc.version_index,
                 "version_label": doc.version_label,
                 "checksum": doc.checksum,
                 "is_root": doc.id == root_doc.id,
@@ -1137,6 +1137,8 @@ class DocumentSerializer(
             doc["content"] = instance.get_effective_content() or ""
         if self.truncate_content and "content" in self.fields:
             doc["content"] = doc.get("content")[0:550]
+        if "notes" in doc and not self.can_view_notes:
+            doc["notes"] = []
         return doc
 
     def to_internal_value(self, data):
@@ -1198,61 +1200,35 @@ class DocumentSerializer(
                             doc_id,
                         )
         if "tags" in validated_data:
-            # Respect tag hierarchy on updates:
-            # - Adding a child adds its ancestors
-            # - Removing a parent removes all its descendants
-            prev_tags = set(instance.tags.all())
-            requested_tags = set(validated_data["tags"])
+            hierarchy = Tag.get_hierarchy()
+            previous_ids = set(instance.tags.values_list("pk", flat=True))
+            requested_ids = {tag.pk for tag in validated_data["tags"]}
+            required_ids = hierarchy.with_ancestors(requested_ids - previous_ids)
+            blocked_ids = hierarchy.with_descendants(previous_ids - requested_ids)
+            blocked_ids.difference_update(required_ids)
+            final_ids = hierarchy.with_ancestors(requested_ids) - blocked_ids
+            validated_data["tags"] = list(Tag.objects.filter(pk__in=final_ids))
 
-            # Tags newly added in this update and the ancestors they require
-            added_tags = requested_tags - prev_tags
-            required_by_add_tags = set(added_tags)
-            for t in added_tags:
-                required_by_add_tags.update(t.get_ancestors())
-
-            # Tags being removed in this update and all descendants, except
-            # those required by a tag that is being added in this same update
-            removed_tags = prev_tags - requested_tags
-            blocked_tags = set(removed_tags)
-            for t in removed_tags:
-                blocked_tags.update(t.get_descendants())
-            blocked_tags.difference_update(required_by_add_tags)
-
-            # Add all parent tags
-            final_tags = set(requested_tags)
-            for t in requested_tags:
-                final_tags.update(t.get_ancestors())
-
-            # Drop removed parents and their descendants
-            final_tags.difference_update(blocked_tags)
-
-            validated_data["tags"] = list(final_tags)
         if validated_data.get("remove_inbox_tags"):
-            current_tag_ids = {t.pk for t in instance.tags.all()}
+            hierarchy = Tag.get_hierarchy()
             tags = (
                 validated_data["tags"]
                 if "tags" in validated_data
                 else list(instance.tags.all())
             )
-
-            # Tags newly added in this update, plus their ancestors, are kept
-            keep_ids: set[int] = set()
-            for tag in tags:
-                if tag.pk not in current_tag_ids:
-                    keep_ids.add(tag.pk)
-                    keep_ids.update(int(pk) for pk in tag.get_ancestors_pks())
-
-            # Remove inbox tags and their descendants, except those being kept
-            remove_ids: set[int] = set()
-            for inbox_tag in (
+            current_ids = set(instance.tags.values_list("pk", flat=True))
+            keep_ids = hierarchy.with_ancestors(
+                tag.pk for tag in tags if tag.pk not in current_ids
+            )
+            inbox_ids = (
                 Tag.objects.filter(is_inbox_tag=True)
-                .exclude(pk__in=keep_ids)
-                .only("pk", "tn_descendants_pks")
-            ):
-                remove_ids.add(inbox_tag.pk)
-                remove_ids.update(int(pk) for pk in inbox_tag.get_descendants_pks())
-
-            validated_data["tags"] = [t for t in tags if t.pk not in remove_ids]
+                .exclude(
+                    pk__in=keep_ids,
+                )
+                .values_list("pk", flat=True)
+            )
+            remove_ids = hierarchy.with_descendants(inbox_ids) - keep_ids
+            validated_data["tags"] = [tag for tag in tags if tag.pk not in remove_ids]
 
         if settings.AUDIT_LOG_ENABLED:
             with set_actor(self.user):
@@ -1328,11 +1304,18 @@ class SearchResultListSerializer(serializers.ListSerializer[Document]):
 
 
 class SearchResultSerializer(DocumentSerializer):
-    @staticmethod
-    def fetch_documents(ids):
+    def fetch_documents(self, ids):
         """
         Return a dict that maps given document IDs to Document objects.
         """
+        prefetches = [
+            "tags",
+            "custom_fields",
+            "notes",
+            version_metadata_prefetch(),
+        ]
+        if "content" in self.fields:
+            prefetches.append(latest_version_content_prefetch())
         return {
             document.id: document
             for document in Document.objects.select_related(
@@ -1341,7 +1324,7 @@ class SearchResultSerializer(DocumentSerializer):
                 "document_type",
                 "owner",
             )
-            .prefetch_related("tags", "custom_fields", "notes")
+            .prefetch_related(*prefetches)
             .filter(id__in=ids)
         }
 
@@ -1360,7 +1343,9 @@ class SearchResultSerializer(DocumentSerializer):
         r["__search_hit__"] = {
             "score": hit["score"],
             "highlights": highlights.get("content", ""),
-            "note_highlights": highlights.get("notes") or None,
+            "note_highlights": (highlights.get("notes") or None)
+            if self.can_view_notes
+            else None,
             "rank": hit["rank"],
         }
 
@@ -1378,6 +1363,11 @@ class SavedViewFilterRuleSerializer(serializers.ModelSerializer[SavedViewFilterR
 
 class SavedViewSerializer(OwnedObjectSerializer):
     filter_rules = SavedViewFilterRuleSerializer(many=True)
+    display_fields = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+        allow_null=True,
+    )
 
     class Meta:
         model = SavedView
@@ -1519,15 +1509,20 @@ class SavedViewSerializer(OwnedObjectSerializer):
         attrs = super().validate(attrs)
         if "display_fields" in attrs and attrs["display_fields"] is not None:
             for field in attrs["display_fields"]:
-                if (
-                    SavedView.DisplayFields.CUSTOM_FIELD[:-2] in field
-                ):  # i.e. check for 'custom_field_' prefix
-                    field_id = int(re.search(r"\d+", field)[0])
-                    if not CustomField.objects.filter(id=field_id).exists():
+                # i.e. 'custom_field_' followed by the id of a custom field
+                custom_field = re.fullmatch(
+                    rf"{re.escape(SavedView.DisplayFields.CUSTOM_FIELD[:-2])}(\d{{1,18}})",
+                    field,
+                )
+                if custom_field:
+                    if not CustomField.objects.filter(id=custom_field[1]).exists():
                         raise serializers.ValidationError(
                             f"Invalid field: {field}",
                         )
-                elif field not in SavedView.DisplayFields.values:
+                elif (
+                    field not in SavedView.DisplayFields.values
+                    or field == SavedView.DisplayFields.CUSTOM_FIELD
+                ):
                     raise serializers.ValidationError(
                         f"Invalid field: {field}",
                     )
@@ -1701,6 +1696,7 @@ class MergeDocumentsSerializer(DocumentListSerializer, SourceModeValidationMixin
 
 class MergeDocumentsAsVersionsSerializer(DocumentListSerializer):
     root_document_id = serializers.IntegerField(required=True)
+    from_webui = serializers.BooleanField(required=False, default=False)
     version_label = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -1729,19 +1725,17 @@ class MergeDocumentsAsVersionsSerializer(DocumentListSerializer):
                 "root_document_id must be one of the selected documents.",
             )
 
-        selected_documents = Document.objects.filter(id__in=documents)
-        if selected_documents.filter(root_document__isnull=False).exists():
-            raise serializers.ValidationError(
-                "Only top-level documents can be merged as versions.",
+        # Rechecked under row locks during execution in case document state changes.
+        selected_documents = list(
+            Document.objects.filter(id__in=documents).only("id", "root_document"),
+        )
+        try:
+            bulk_edit.validate_merge_as_versions_state(
+                selected_documents,
+                attrs["root_document_id"],
             )
-
-        source_document_ids = set(documents) - {attrs["root_document_id"]}
-        if Document.global_objects.filter(
-            root_document_id__in=source_document_ids,
-        ).exists():
-            raise serializers.ValidationError(
-                "Documents with existing versions cannot be merged into another document.",
-            )
+        except ValueError as error:
+            raise serializers.ValidationError(str(error)) from error
         return attrs
 
 
@@ -1814,11 +1808,71 @@ class RemovePasswordDocumentsSerializer(
 
 
 class DeleteDocumentsSerializer(DocumentSelectionSerializer):
-    pass
+    from_webui = serializers.BooleanField(required=False, default=False)
 
 
 class ReprocessDocumentsSerializer(DocumentSelectionSerializer):
     remote_ocr = serializers.BooleanField(required=False, default=False)
+    from_webui = serializers.BooleanField(required=False, default=False)
+
+
+class OcrTemplateField(serializers.PrimaryKeyRelatedField[OcrTemplate]):
+    pass
+
+
+class RunZoneOcrSerializer(serializers.Serializer[Any]):
+    template = OcrTemplateField(
+        queryset=OcrTemplate.objects.none(),
+        required=False,
+        allow_null=True,
+    )
+    from_webui = serializers.BooleanField(required=False, default=False)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        request = self.context.get("request")
+        user = getattr(request, "user", None) if request else None
+        if user is not None and user.is_authenticated:
+            template_field = self.fields.get("template")
+            if not isinstance(
+                template_field,
+                serializers.PrimaryKeyRelatedField,
+            ):  # pragma: no cover
+                return
+            template_field.queryset = OcrTemplate.objects.filter(
+                id__in=permitted_object_ids(user, OcrTemplate, "view_ocrtemplate"),
+            ).prefetch_related("zones", "zones__custom_field")
+
+
+class RunZoneOcrResponseSerializer(serializers.Serializer[dict[str, Any]]):
+    """The response of queueing zone OCR on one document."""
+
+    result = serializers.ChoiceField(
+        choices=["OK", "skipped"],
+        read_only=True,
+        help_text="OK when the run was queued, skipped when it was not.",
+    )
+    task_id = serializers.CharField(
+        read_only=True,
+        required=False,
+        help_text="The queued task. Absent when the run was skipped.",
+    )
+    reason = serializers.ChoiceField(
+        choices=[reason.value for reason in ZoneOcrSkipReason],
+        read_only=True,
+        required=False,
+        help_text="Present only when the run was skipped.",
+    )
+
+
+class OcrErrorSerializer(serializers.Serializer[dict[str, Any]]):
+    """The body of an error response from the OCR template actions."""
+
+    error = serializers.CharField(read_only=True)
+
+
+class RunZoneOcrDocumentsSerializer(DocumentSelectionSerializer, RunZoneOcrSerializer):
+    pass
 
 
 class BulkEditSerializer(
@@ -1851,6 +1905,7 @@ class BulkEditSerializer(
             "modify_tags",
             "modify_custom_fields",
             "set_permissions",
+            "run_workflow",
             *LEGACY_DOCUMENT_ACTION_METHODS,
         ],
         label="Method",
@@ -1940,6 +1995,8 @@ class BulkEditSerializer(
             return bulk_edit.reprocess
         elif method == "set_permissions":
             return bulk_edit.set_permissions
+        elif method == "run_workflow":
+            return bulk_edit.run_workflow
         elif method == "rotate":
             return bulk_edit.rotate
         elif method == "merge":
@@ -2179,6 +2236,35 @@ class BulkEditSerializer(
         else:
             parameters["remote_ocr"] = False
 
+    def _validate_parameters_run_workflow(self, parameters) -> None:
+        if "workflow" not in parameters:
+            raise serializers.ValidationError("workflow not specified")
+        try:
+            workflow = Workflow.objects.get(id=parameters["workflow"])
+        except (Workflow.DoesNotExist, ValueError, TypeError):
+            raise serializers.ValidationError("Workflow does not exist")
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user is not None and not user.has_perm("documents.view_workflow"):
+            raise PermissionDenied(
+                "Insufficient permissions to run this workflow",
+            )
+        if not workflow.enabled:
+            raise serializers.ValidationError("Workflow is not enabled")
+        if not workflow.triggers.filter(
+            type=WorkflowTrigger.WorkflowTriggerType.MANUAL,
+        ).exists():
+            raise serializers.ValidationError(
+                "Workflow does not have a manual trigger",
+            )
+        if "filter_documents" in parameters:
+            if not isinstance(parameters["filter_documents"], bool):
+                raise serializers.ValidationError(
+                    "filter_documents must be a boolean",
+                )
+        else:
+            parameters["filter_documents"] = True
+
     def validate_parameters_remove_password(self, parameters):
         if "password" not in parameters:
             raise serializers.ValidationError("password not specified")
@@ -2245,6 +2331,8 @@ class BulkEditSerializer(
             self.validate_parameters_remove_password(parameters)
         elif method == bulk_edit.reprocess:
             self._validate_parameters_reprocess(parameters)
+        elif method == bulk_edit.run_workflow:
+            self._validate_parameters_run_workflow(parameters)
 
         return attrs
 
@@ -2322,8 +2410,9 @@ class PostDocumentSerializer(serializers.Serializer[dict[str, Any]]):
     )
 
     def validate_document(self, document):
-        document_data = document.file.read()
-        mime_type = magic.from_buffer(document_data, mime=True)
+        # libmagic only examines a bounded prefix, so an upload of any size is
+        # never read into memory just to detect its type
+        mime_type = magic.from_buffer(document.read(_MIME_SNIFF_BYTES), mime=True)
 
         if not is_mime_type_supported(mime_type):
             if (
@@ -2339,7 +2428,7 @@ class PostDocumentSerializer(serializers.Serializer[dict[str, Any]]):
                     _("File type %(type)s not supported") % {"type": mime_type},
                 )
 
-        return document.name, document_data
+        return document.name, document
 
     def validate_correspondent(self, correspondent):
         if correspondent:
@@ -3698,3 +3787,367 @@ class StoragePathTestSerializer(SerializerWithPerms):
             document_field.queryset = Document.objects.filter(
                 id__in=permitted_document_ids(user),
             )
+
+
+class ZoneData(TypedDict):
+    """Validated data of one OcrTemplateZoneSerializer."""
+
+    name: str
+    x: int
+    y: int
+    width: int
+    height: int
+    target: NotRequired[str]
+    custom_field: NotRequired[CustomField | None]
+    page: NotRequired[int | None]
+    ocr_language: NotRequired[str]
+    transform: NotRequired[str]
+    date_format: NotRequired[str]
+    order: NotRequired[int]
+    zone_source_width: NotRequired[int | None]
+    zone_source_height: NotRequired[int | None]
+    validation_regex: NotRequired[str]
+
+
+class OcrTemplateZoneSerializer(serializers.ModelSerializer[OcrTemplateZone]):
+    class Meta:
+        model = OcrTemplateZone
+        fields = [
+            "id",
+            "name",
+            "target",
+            "custom_field",
+            "page",
+            "x",
+            "y",
+            "width",
+            "height",
+            "ocr_language",
+            "transform",
+            "date_format",
+            "order",
+            "zone_source_width",
+            "zone_source_height",
+            "validation_regex",
+        ]
+
+    def validate_custom_field(
+        self,
+        value: CustomField | None,
+    ) -> CustomField | None:
+        if value is None:
+            return value
+        if value.data_type not in OCR_SUPPORTED_FIELD_TYPES:
+            supported = ", ".join(
+                str(data_type.label).lower()
+                for data_type in CustomField.FieldDataType
+                if data_type in OCR_SUPPORTED_FIELD_TYPES
+            )
+            raise serializers.ValidationError(
+                f"Custom field type '{value.data_type}' is not supported for OCR extraction. "
+                f"Use one of: {supported}.",
+            )
+        return value
+
+    def validate_ocr_language(self, value: str) -> str:
+        # Tesseract language codes joined by "+", e.g. "deu+eng", "chi_sim" or
+        # "script/Latin".
+        code = r"[A-Za-z0-9_]+(/[A-Za-z0-9_]+)?"
+        if not re.fullmatch(rf"{code}(\+{code})*", value):
+            raise serializers.ValidationError(
+                "Use Tesseract language codes joined by '+', e.g. 'deu+eng'.",
+            )
+        return value
+
+    def validate_date_format(self, value: str) -> str:
+        # The format must read back a full date: without a day, month or year
+        # strptime fills in 1 or 1900 instead of failing. A missing year is
+        # rejected before parsing, since Python deprecates parsing a day of month
+        # without one.
+        if value:
+            if not re.search(r"%[Yy]", value.replace("%%", "")):
+                raise serializers.ValidationError(
+                    "The date format must include the day, month and year.",
+                )
+            sample = datetime(2024, 3, 15)
+            try:
+                round_trip = datetime.strptime(sample.strftime(value), value)
+            except ValueError as e:
+                logger.debug(f"Invalid zone date format {value!r}: {e!s}")
+                raise serializers.ValidationError(
+                    "Invalid date format, see log for details.",
+                ) from e
+            if round_trip.date() != sample.date():
+                raise serializers.ValidationError(
+                    "The date format must read back a full date (day, month and year).",
+                )
+        return value
+
+    def validate_validation_regex(self, value: str) -> str:
+        if value:
+            try:
+                validate_regex_pattern(value)
+            except ValueError as e:
+                logger.debug(f"Invalid regular expression: {e!s}")
+                raise serializers.ValidationError(
+                    "Invalid regular expression, see log for details.",
+                ) from e
+        return value
+
+    def validate_page(self, value: int | None) -> int | None:
+        if value is not None and value != -1 and value < 1:
+            raise serializers.ValidationError(
+                "Page must be positive or -1 for the last page.",
+            )
+        return value
+
+    def validate(self, attrs: ZoneData) -> ZoneData:
+        # A template PATCH still replaces each zone in full.
+        if self.root.partial:
+            for name, field in self.fields.items():
+                if field.required and name not in attrs:
+                    raise serializers.ValidationError(
+                        {name: field.error_messages["required"]},
+                    )
+        # A custom field target may be left unassigned, as the editor creates new
+        # zones, and a zone is left unassigned when its custom field is deleted;
+        # built-in targets never use a custom field.
+        if (
+            attrs.get("target", OcrTemplateZone.TargetType.CUSTOM_FIELD)
+            != OcrTemplateZone.TargetType.CUSTOM_FIELD
+            and attrs.get("custom_field") is not None
+        ):
+            raise serializers.ValidationError(
+                {"custom_field": "Only zones targeting a custom field can set one."},
+            )
+        return attrs
+
+
+class OcrTemplateZoneTestSerializer(OcrTemplateZoneSerializer):
+    name = serializers.CharField(default="test")
+    x = serializers.IntegerField(min_value=0, default=0)
+    y = serializers.IntegerField(min_value=0, default=0)
+    width = serializers.IntegerField(min_value=2)
+    height = serializers.IntegerField(min_value=2)
+
+    class Meta(OcrTemplateZoneSerializer.Meta):
+        fields = [
+            "name",
+            "x",
+            "y",
+            "width",
+            "height",
+            "page",
+            "ocr_language",
+            "transform",
+            "date_format",
+            "validation_regex",
+            "zone_source_width",
+            "zone_source_height",
+        ]
+        extra_kwargs = {
+            "zone_source_width": {"min_value": 1},
+            "zone_source_height": {"min_value": 1},
+        }
+
+
+class DocumentField(serializers.PrimaryKeyRelatedField[Document]):
+    pass
+
+
+class OcrTemplateTestSerializer(serializers.Serializer[dict[str, Any]]):
+    document = DocumentField(queryset=Document.objects.none())
+    zone = OcrTemplateZoneTestSerializer()
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        request = self.context.get("request")
+        user = getattr(request, "user", None) if request else None
+        if user is not None and user.is_authenticated:
+            document_field = self.fields.get("document")
+            if not isinstance(
+                document_field,
+                serializers.PrimaryKeyRelatedField,
+            ):  # pragma: no cover
+                return
+            document_field.queryset = Document.objects.filter(
+                id__in=permitted_document_ids(user),
+            )
+
+
+class OcrTemplateTestResultSerializer(serializers.Serializer[dict[str, Any]]):
+    """The extraction preview returned for an ad-hoc zone."""
+
+    raw_text = serializers.CharField(read_only=True, allow_null=True)
+    value = serializers.CharField(read_only=True, allow_null=True)
+    regex = serializers.CharField(read_only=True, allow_null=True)
+    regex_match = serializers.BooleanField(
+        read_only=True,
+        allow_null=True,
+        help_text="Whether the value fully matches the regex, or null when not checked.",
+    )
+
+
+class OcrTemplateSerializer(MatchRuleSerializer, OwnedObjectSerializer):
+    zones = OcrTemplateZoneSerializer(many=True, required=False)
+    combine_formats = serializers.DictField(
+        child=serializers.CharField(allow_blank=True, trim_whitespace=False),
+        required=False,
+    )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Writes accept documents the user can view, plus the sample document
+        # the template already stores, so saving a template unchanged keeps it.
+        # Reads serialize the stored pk regardless of the queryset.
+        sample_field = self.fields.get("sample_document")
+        if not isinstance(
+            sample_field,
+            serializers.PrimaryKeyRelatedField,
+        ):  # pragma: no cover
+            return
+        if self.user is None:
+            sample_field.queryset = Document.objects.none()
+            return
+        allowed = Q(id__in=permitted_document_ids(self.user))
+        if isinstance(self.instance, OcrTemplate) and self.instance.sample_document_id:
+            allowed |= Q(id=self.instance.sample_document_id)
+        sample_field.queryset = Document.objects.filter(allowed)
+
+    class Meta:
+        model = OcrTemplate
+        fields = [
+            "id",
+            "name",
+            "match",
+            "matching_algorithm",
+            "is_insensitive",
+            "source_width",
+            "source_height",
+            "sample_document",
+            "enabled",
+            "combine_formats",
+            "created",
+            "updated",
+            "zones",
+            "owner",
+            "permissions",
+            "user_can_change",
+            "set_permissions",
+        ]
+        read_only_fields = ["created", "updated"]
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        attrs = super().validate(attrs)
+        zones: list[ZoneData] | None = attrs.get("zones")
+        if zones is not None:
+            names = [zone["name"] for zone in zones]
+            duplicates = sorted({name for name in names if names.count(name) > 1})
+            if duplicates:
+                # Combine format tokens refer to zones by name.
+                raise serializers.ValidationError(
+                    {"zones": f"Zone names must be unique: {', '.join(duplicates)}"},
+                )
+        if "combine_formats" in attrs:
+            if zones is not None:
+                keys = {
+                    field_key(
+                        OcrTemplateZone.TargetType(
+                            zone.get("target", OcrTemplateZone.TargetType.CUSTOM_FIELD),
+                        ),
+                        custom_field.pk
+                        if (custom_field := zone.get("custom_field"))
+                        else None,
+                    )
+                    for zone in zones
+                }
+            elif self.instance:
+                keys = {
+                    field_key(OcrTemplateZone.TargetType(target), custom_field_id)
+                    for target, custom_field_id in self.instance.zones.values_list(
+                        "target",
+                        "custom_field",
+                    )
+                }
+            else:
+                keys = set()
+            unknown = sorted(set(attrs["combine_formats"]) - keys)
+            if unknown:
+                raise serializers.ValidationError(
+                    {
+                        "combine_formats": (
+                            "Keys must match the field of a zone: " + ", ".join(unknown)
+                        ),
+                    },
+                )
+        # Each zone's name, x, y, width, height and source size.
+        boxes: list[tuple[str, int, int, int, int, int | None, int | None]] = []
+        if zones is not None:
+            boxes = [
+                (
+                    zone["name"],
+                    zone["x"],
+                    zone["y"],
+                    zone["width"],
+                    zone["height"],
+                    zone.get("zone_source_width"),
+                    zone.get("zone_source_height"),
+                )
+                for zone in zones
+            ]
+        elif self.instance and ("source_width" in attrs or "source_height" in attrs):
+            boxes = list(
+                self.instance.zones.values_list(
+                    "name",
+                    "x",
+                    "y",
+                    "width",
+                    "height",
+                    "zone_source_width",
+                    "zone_source_height",
+                ),
+            )
+        source_width = attrs.get(
+            "source_width",
+            getattr(self.instance, "source_width", None),
+        )
+        source_height = attrs.get(
+            "source_height",
+            getattr(self.instance, "source_height", None),
+        )
+        if not boxes:
+            return attrs
+        assert source_width is not None
+        assert source_height is not None
+        for name, x, y, width, height, zone_width, zone_height in boxes:
+            if x + width > (zone_width or source_width) or y + height > (
+                zone_height or source_height
+            ):
+                raise serializers.ValidationError(
+                    {"zones": f"Zone '{name}' extends beyond its source dimensions."},
+                )
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data: dict[str, Any]) -> OcrTemplate:
+        zones_data: list[ZoneData] = validated_data.pop("zones", [])
+        template = super().create(validated_data)
+        for zone_data in zones_data:
+            OcrTemplateZone.objects.create(template=template, **zone_data)
+        return template
+
+    @transaction.atomic
+    def update(
+        self,
+        instance: OcrTemplate,
+        validated_data: dict[str, Any],
+    ) -> OcrTemplate:
+        zones_data: list[ZoneData] | None = validated_data.pop("zones", None)
+        instance = super().update(instance, validated_data)
+
+        if zones_data is not None:
+            instance.zones.all().delete()
+            for zone_data in zones_data:
+                OcrTemplateZone.objects.create(template=instance, **zone_data)
+
+        return instance

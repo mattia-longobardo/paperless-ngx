@@ -1,3 +1,4 @@
+import { HiddenTagsBadgeComponent } from 'src/app/components/common/hidden-tags-badge/hidden-tags-badge.component'
 import { AsyncPipe, NgOptimizedImage } from '@angular/common'
 import {
   AfterViewInit,
@@ -13,13 +14,14 @@ import {
   NgbProgressbarModule,
   NgbTooltipModule,
 } from '@ng-bootstrap/ng-bootstrap'
-import { NgxBootstrapIconsModule } from 'ngx-bootstrap-icons'
+import { BootstrapIconComponent } from 'src/app/components/common/bootstrap-icon/bootstrap-icon.component'
 import {
   DEFAULT_DISPLAY_FIELDS,
   DisplayField,
   Document,
 } from 'src/app/data/document'
 import { SETTINGS_KEYS } from 'src/app/data/ui-settings'
+import { DisplayTagsPipe } from 'src/app/pipes/display-tags.pipe'
 import { CorrespondentNamePipe } from 'src/app/pipes/correspondent-name.pipe'
 import { CustomDatePipe } from 'src/app/pipes/custom-date.pipe'
 import { DocumentTitlePipe } from 'src/app/pipes/document-title.pipe'
@@ -45,6 +47,8 @@ import { LoadingComponentWithPermissions } from '../../loading-component/loading
     TagComponent,
     CustomFieldDisplayComponent,
     AsyncPipe,
+    DisplayTagsPipe,
+    HiddenTagsBadgeComponent,
     NgOptimizedImage,
     UsernamePipe,
     CorrespondentNamePipe,
@@ -54,7 +58,7 @@ import { LoadingComponentWithPermissions } from '../../loading-component/loading
     RouterModule,
     NgbTooltipModule,
     NgbProgressbarModule,
-    NgxBootstrapIconsModule,
+    BootstrapIconComponent,
   ],
 })
 export class DocumentCardLargeComponent
@@ -78,6 +82,9 @@ export class DocumentCardLargeComponent
   get selectable() {
     return this.toggleSelected.observers.length > 0
   }
+
+  @Output()
+  clickOpen = new EventEmitter<void>()
 
   @Output()
   dblClickDocument = new EventEmitter()

@@ -5,11 +5,15 @@ import platform
 import re
 import tempfile
 import zipfile
+from collections import Counter
 from collections import deque
 from collections.abc import Callable
+from collections.abc import Sequence
 from datetime import datetime
 from datetime import timedelta
 from http import HTTPStatus
+from inspect import signature
+from itertools import islice
 from pathlib import Path
 from time import mktime
 from time import sleep
@@ -17,6 +21,7 @@ from typing import TYPE_CHECKING
 from typing import Any
 from typing import Final
 from typing import NamedTuple
+from typing import cast
 from unicodedata import normalize
 from urllib.parse import quote
 from urllib.parse import urlparse
@@ -67,6 +72,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import condition
 from django.views.generic import TemplateView
 from django_filters.rest_framework import DjangoFilterBackend
+from django_filters.utils import translate_validation
 from drf_spectacular.openapi import AutoSchema
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter
@@ -104,6 +110,9 @@ from documents import bulk_edit
 from documents.bulk_download import ArchiveOnlyStrategy
 from documents.bulk_download import OriginalAndArchiveStrategy
 from documents.bulk_download import OriginalsOnlyStrategy
+from documents.bulk_operations import TRIGGER_SOURCE_OPERATIONS
+from documents.bulk_operations import USER_OPERATIONS
+from documents.bulk_operations import execute_bulk_operation
 from documents.caching import get_llm_suggestion_cache
 from documents.caching import get_metadata_cache
 from documents.caching import get_suggestion_cache
@@ -126,6 +135,7 @@ from documents.data_models import ConsumableDocument
 from documents.data_models import DocumentMetadataOverrides
 from documents.data_models import DocumentSource
 from documents.file_handling import format_filename
+from documents.file_moves import flush_pending_file_moves
 from documents.filters import CorrespondentFilterSet
 from documents.filters import CustomFieldFilterSet
 from documents.filters import DocumentFilterSet
@@ -140,6 +150,7 @@ from documents.filters import ShareLinkFilterSet
 from documents.filters import StoragePathFilterSet
 from documents.filters import TagFilterSet
 from documents.filters import TitleContentFilter
+from documents.filters import WorkflowFilterSet
 from documents.mail import EmailAttachment
 from documents.mail import send_email
 from documents.matching import match_correspondents
@@ -152,6 +163,8 @@ from documents.models import CustomFieldInstance
 from documents.models import Document
 from documents.models import DocumentType
 from documents.models import Note
+from documents.models import OcrTemplate
+from documents.models import OcrTemplateZone
 from documents.models import PaperlessTask
 from documents.models import SavedView
 from documents.models import ShareLink
@@ -162,16 +175,20 @@ from documents.models import UiSettings
 from documents.models import Workflow
 from documents.models import WorkflowAction
 from documents.models import WorkflowTrigger
+from documents.parsers import PageImageFormat
+from documents.parsers import ParseError
+from documents.parsers import rasterize_pdf_page
 from documents.permissions import AcknowledgeTasksPermissions
 from documents.permissions import PaperlessAdminPermissions
 from documents.permissions import PaperlessNotePermissions
 from documents.permissions import PaperlessObjectPermissions
 from documents.permissions import TrashPermissions
 from documents.permissions import ViewDocumentsPermissions
-from documents.permissions import annotate_document_count_by_ids
+from documents.permissions import ViewOcrTemplatesPermissions
 from documents.permissions import annotate_document_count_for_related_queryset
 from documents.permissions import get_document_count_filter_for_user
 from documents.permissions import get_permission_grantees
+from documents.permissions import has_document_operation_permissions
 from documents.permissions import has_global_statistics_permission
 from documents.permissions import has_perms_owner_aware
 from documents.permissions import has_system_status_permission
@@ -181,6 +198,7 @@ from documents.permissions import restrict_queryset_to_visible
 from documents.permissions import set_permissions_for_objects
 from documents.permissions import user_is_unrestricted
 from documents.plugins.date_parsing import get_date_parser
+from documents.regex import safe_regex_fullmatch
 from documents.schema import generate_object_with_permissions_schema
 from documents.search import SearchHit
 from documents.serialisers import AcknowledgeTasksViewSerializer
@@ -200,12 +218,20 @@ from documents.serialisers import EditPdfDocumentsSerializer
 from documents.serialisers import EmailSerializer
 from documents.serialisers import MergeDocumentsAsVersionsSerializer
 from documents.serialisers import MergeDocumentsSerializer
+from documents.serialisers import NoteCreateSerializer
 from documents.serialisers import NotesSerializer
+from documents.serialisers import OcrErrorSerializer
+from documents.serialisers import OcrTemplateSerializer
+from documents.serialisers import OcrTemplateTestResultSerializer
+from documents.serialisers import OcrTemplateTestSerializer
 from documents.serialisers import PostDocumentSerializer
 from documents.serialisers import RemovePasswordDocumentsSerializer
 from documents.serialisers import ReprocessDocumentsSerializer
 from documents.serialisers import RotateDocumentsSerializer
 from documents.serialisers import RunTaskSerializer
+from documents.serialisers import RunZoneOcrDocumentsSerializer
+from documents.serialisers import RunZoneOcrResponseSerializer
+from documents.serialisers import RunZoneOcrSerializer
 from documents.serialisers import SavedViewSerializer
 from documents.serialisers import SearchResultSerializer
 from documents.serialisers import SerializerWithPerms
@@ -237,7 +263,9 @@ from documents.versioning import get_latest_version_for_root
 from documents.versioning import get_request_version_param
 from documents.versioning import get_root_document
 from documents.versioning import latest_version_content_prefetch
+from documents.versioning import resolve_effective_document
 from documents.versioning import resolve_requested_version_for_root
+from documents.versioning import version_metadata_prefetch
 from documents.versioning import versions_newest_first
 from paperless import version
 from paperless.celery import app as celery_app
@@ -411,9 +439,9 @@ class IndexView(TemplateView):
 
 
 class PassUserMixin(GenericAPIView[Any]):
-    """
-    Pass a user object to serializer
-    """
+    # Pass a user object to serializer.
+    # (Comment, not docstring: drf-spectacular would use it as the description
+    # of every inheriting view's operations.)
 
     def get_serializer(self, *args, **kwargs):
         serializer_class = self.get_serializer_class()
@@ -436,9 +464,8 @@ class PassUserMixin(GenericAPIView[Any]):
 
 
 class BulkPermissionMixin:
-    """
-    Prefetch Django-Guardian permissions for a list before serialization, to avoid N+1 queries.
-    """
+    # Prefetch Django-Guardian permissions for a list before serialization, to
+    # avoid N+1 queries.
 
     def get_serializer_context(self):
         """
@@ -477,7 +504,7 @@ class BulkPermissionMixin:
 
 
 class PermissionsAwareDocumentCountMixin(BulkPermissionMixin, PassUserMixin):
-    """Mixin to add document count to queryset, permissions-aware if needed"""
+    # Mixin to add document count to queryset, permissions-aware if needed.
 
     # Direct FK/M2M relation name from this model to Document, used for the
     # cheap Count(filter=...) path (Correspondent, DocumentType, StoragePath).
@@ -576,6 +603,15 @@ class CorrespondentViewSet(
         return super().retrieve(request, *args, **kwargs)
 
 
+def _with_tag_descendants(tags: QuerySet[Tag]) -> QuerySet[Tag]:
+    """Include every tag that deleting the selected tags will affect."""
+    tag_ids = set()
+    for tag in tags:
+        tag_ids.add(tag.pk)
+        tag_ids.update(tag.get_descendants_pks())
+    return Tag.objects.filter(pk__in=tag_ids)
+
+
 @extend_schema_view(**generate_object_with_permissions_schema(TagSerializer))
 class TagViewSet(PermissionsAwareDocumentCountMixin, ModelViewSet[Tag]):
     model = Tag
@@ -597,6 +633,14 @@ class TagViewSet(PermissionsAwareDocumentCountMixin, ModelViewSet[Tag]):
     filterset_class = TagFilterSet
     ordering_fields = ("color", "name", "matching_algorithm", "match", "document_count")
 
+    def perform_destroy(self, instance):
+        tags = _with_tag_descendants(Tag.objects.filter(pk=instance.pk))
+        if tags.exclude(
+            pk__in=permitted_object_ids(self.request.user, Tag, "delete_tag"),
+        ).exists():
+            raise PermissionDenied(_("Insufficient permissions."))
+        super().perform_destroy(instance)
+
     def get_serializer_context(self):
         context = super().get_serializer_context()
         context["document_count_filter"] = self.get_document_count_filter()
@@ -605,9 +649,7 @@ class TagViewSet(PermissionsAwareDocumentCountMixin, ModelViewSet[Tag]):
         return context
 
     def list(self, request, *args, **kwargs):
-        """
-        Build a children map once to avoid per-parent queries in the serializer.
-        """
+        # Build a children map once to avoid per-parent queries in the serializer.
         queryset = self.filter_queryset(self.get_queryset())
         ordering = OrderingFilter().get_ordering(request, queryset, self) or (
             Lower("name"),
@@ -615,7 +657,7 @@ class TagViewSet(PermissionsAwareDocumentCountMixin, ModelViewSet[Tag]):
         queryset = queryset.order_by(*ordering)
 
         all_tags = list(queryset)
-        descendant_pks = {pk for tag in all_tags for pk in tag.get_descendants_pks()}
+        descendant_pks = Tag.get_hierarchy().descendants(t.pk for t in all_tags)
 
         if descendant_pks:
             user = getattr(getattr(self, "request", None), "user", None)
@@ -809,12 +851,7 @@ class EmailDocumentDetailSchema(EmailSerializer):
     notes=extend_schema(
         description="View, add, or delete notes for the document",
         methods=["GET", "POST", "DELETE"],
-        request=inline_serializer(
-            name="NoteCreateRequest",
-            fields={
-                "note": serializers.CharField(),
-            },
-        ),
+        request=NoteCreateSerializer,
         parameters=[
             OpenApiParameter(
                 name="id",
@@ -906,7 +943,7 @@ class EmailDocumentDetailSchema(EmailSerializer):
         parameters=[
             OpenApiParameter(
                 name="id",
-                type=OpenApiTypes.STR,
+                type=OpenApiTypes.INT,
                 location=OpenApiParameter.PATH,
             ),
         ],
@@ -997,71 +1034,88 @@ class DocumentViewSet(
         "custom_field_",
     )
 
-    def _get_selection_data_for_queryset(self, queryset):
-        # Resolve once instead of once per model below. `queryset` can carry an
-        # arbitrarily expensive WHERE clause (user filters plus the permission
-        # filter); re-embedding it as a subquery inside 5 separate Count(...)
-        # calls forces the database to re-evaluate that whole thing 5 times, and
-        # -- for FK relations especially -- can defeat semi-join planning
-        # entirely at scale. A concrete id list is cheap to reuse.
-        # order_by() drops the default/user ordering -- irrelevant for a plain
-        # id list, but left in place it forces a sort over the full filtered
-        # set before the ids can even be collected.
-        document_ids = list(queryset.order_by().values_list("pk", flat=True))
+    # Bound the IN clauses used for search results and through-table lookups.
+    selection_data_batch_size = 10_000
 
-        correspondents = Correspondent.objects.annotate(
-            document_count=Count(
-                "documents",
-                filter=Q(documents__id__in=document_ids),
-                distinct=True,
-            ),
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        # Only ASCII digits can be a document id, reject anything else here, before
+        # any action calls int() on it
+        pk = kwargs.get("pk")
+        if pk is not None and not (pk.isascii() and pk.isdigit()):
+            raise Http404
+
+    def _get_selection_data_for_queryset(
+        self,
+        queryset: QuerySet[Document],
+        *,
+        search_ids: list[int] | None = None,
+    ) -> dict[str, list[dict[str, int]]]:
+        # Keep permission and filter predicates at document granularity.
+        # Reusing the filtered queryset as a subquery for each count is slow.
+        rows = (
+            queryset.order_by()
+            .prefetch_related(None)
+            .values_list(
+                "pk",
+                "correspondent_id",
+                "document_type_id",
+                "storage_path_id",
+            )
         )
-        document_types = DocumentType.objects.annotate(
-            document_count=Count(
-                "documents",
-                filter=Q(documents__id__in=document_ids),
-                distinct=True,
-            ),
-        )
-        storage_paths = StoragePath.objects.annotate(
-            document_count=Count(
-                "documents",
-                filter=Q(documents__id__in=document_ids),
-                distinct=True,
-            ),
-        )
-        # Tag and CustomField reach Document through an M2M/through-model table;
-        # a plain Count(filter=...) there is a much more expensive plan than the
-        # FK relations above once the bridge table is large -- see
-        # annotate_document_count_by_ids() for why.
-        tags = annotate_document_count_by_ids(
-            Tag.objects.all(),
-            through_model=Document.tags.through,
-            related_object_field="tag_id",
-            document_ids=document_ids,
-        )
-        custom_fields = annotate_document_count_by_ids(
-            CustomField.objects.all(),
-            through_model=CustomFieldInstance,
-            related_object_field="field_id",
-            document_ids=document_ids,
-        )
+        batch_size = self.selection_data_batch_size
+
+        def document_rows():
+            if search_ids is None:
+                yield from rows.iterator()
+            else:
+                for start in range(0, len(search_ids), batch_size):
+                    yield from rows.filter(
+                        pk__in=search_ids[start : start + batch_size],
+                    ).iterator()
+
+        correspondents: Counter[int | None] = Counter()
+        document_types: Counter[int | None] = Counter()
+        storage_paths: Counter[int | None] = Counter()
+        document_ids: set[int] = set()
+        for pk, correspondent, document_type, storage_path in document_rows():
+            # Filters that join multi-valued relations can repeat a document.
+            if pk in document_ids:
+                continue
+            document_ids.add(pk)
+            correspondents[correspondent] += 1
+            document_types[document_type] += 1
+            storage_paths[storage_path] += 1
+
+        tags: Counter[int | None] = Counter()
+        custom_fields: Counter[int | None] = Counter()
+        ids = iter(document_ids)
+        while batch := list(islice(ids, batch_size)):
+            for model, field, counts in (
+                (Document.tags.through, "tag_id", tags),
+                (CustomFieldInstance, "field_id", custom_fields),
+            ):
+                counts.update(
+                    dict(
+                        model.objects.filter(document_id__in=batch)
+                        .order_by()
+                        .values_list(field)
+                        .annotate(document_count=Count("document_id")),
+                    ),
+                )
+
+        def selection(model: type[Model], counts: Counter[int | None]):
+            return [
+                {"id": pk, "document_count": counts[pk]}
+                for pk in model._default_manager.values_list("pk", flat=True)
+            ]
+
         return {
-            "selected_correspondents": [
-                {"id": t.id, "document_count": t.document_count} for t in correspondents
-            ],
-            "selected_tags": [
-                {"id": t.id, "document_count": t.document_count} for t in tags
-            ],
-            "selected_document_types": [
-                {"id": t.id, "document_count": t.document_count} for t in document_types
-            ],
-            "selected_storage_paths": [
-                {"id": t.id, "document_count": t.document_count} for t in storage_paths
-            ],
-            "selected_custom_fields": [
-                {"id": t.id, "document_count": t.document_count} for t in custom_fields
-            ],
+            "selected_correspondents": selection(Correspondent, correspondents),
+            "selected_tags": selection(Tag, tags),
+            "selected_document_types": selection(DocumentType, document_types),
+            "selected_storage_paths": selection(StoragePath, storage_paths),
+            "selected_custom_fields": selection(CustomField, custom_fields),
         }
 
     @classmethod
@@ -1137,18 +1191,7 @@ class DocumentViewSet(
         # database to fully sort and dedupe every visible document before
         # it can apply LIMIT, which is disastrous at scale.
         prefetches = [
-            Prefetch(
-                "versions",
-                queryset=Document.objects.only(
-                    "id",
-                    "added",
-                    "checksum",
-                    "version_label",
-                    "root_document_id",
-                    "version_index",
-                    "page_count",
-                ),
-            ),
+            version_metadata_prefetch(),
             "tags",
             Prefetch(
                 "custom_fields",
@@ -1264,6 +1307,8 @@ class DocumentViewSet(
         )
         serializer.is_valid(raise_exception=True)
         self.perform_update(serializer)
+        # The response must reflect the post-move filename and modified time
+        flush_pending_file_moves()
 
         if content_updated and content_doc.id != root_doc.id:
             content_doc.content = (
@@ -1271,7 +1316,11 @@ class DocumentViewSet(
             )
             content_doc.save(update_fields=["content", "modified"])
 
-        refreshed_doc = self.get_queryset().get(pk=root_doc.pk)
+        try:
+            refreshed_doc = self.get_queryset().get(pk=root_doc.pk)
+        except Document.DoesNotExist:
+            # Trashed by a concurrent request after our write committed
+            raise Http404
         response_data = self.get_serializer(refreshed_doc).data
         if "version" in request.query_params and "content" in response_data:
             response_data["content"] = content_doc.content
@@ -1833,7 +1882,6 @@ class DocumentViewSet(
         try:
             doc = (
                 Document.objects.select_related("owner", "root_document__owner")
-                .prefetch_related("notes")
                 .only(
                     "pk",
                     "owner__id",
@@ -1863,19 +1911,23 @@ class DocumentViewSet(
                     {"error": "Error retrieving notes, check logs for more detail."},
                 )
         elif request.method == "POST":
-            try:
-                if currentUser is not None and not has_perms_owner_aware(
-                    currentUser,
-                    "change_document",
-                    doc,
-                ):
-                    return HttpResponseForbidden(
-                        "Insufficient permissions to create notes",
-                    )
+            if currentUser is not None and not has_perms_owner_aware(
+                currentUser,
+                "change_document",
+                doc,
+            ):
+                return HttpResponseForbidden(
+                    "Insufficient permissions to create notes",
+                )
 
+            note_serializer = NoteCreateSerializer(data=request.data)
+            note_serializer.is_valid(raise_exception=True)
+
+            try:
                 c = Note.objects.create(
                     document=doc,
-                    note=request.data["note"],
+                    note=note_serializer.validated_data["note"],
+                    format=note_serializer.validated_data["format"],
                     user=currentUser,
                 )
                 # If audit log is enabled make an entry in the log
@@ -2093,18 +2145,12 @@ class DocumentViewSet(
         try:
             attachments: list[EmailAttachment] = []
             for doc in documents:
-                attachment_path = (
-                    doc.archive_path
-                    if use_archive_version and doc.has_archive_version
-                    else doc.source_path
-                )
+                use_archive = use_archive_version and doc.has_archive_version
                 attachments.append(
                     EmailAttachment(
-                        path=attachment_path,
-                        mime_type=doc.mime_type,
-                        friendly_name=doc.get_public_filename(
-                            archive=use_archive_version and doc.has_archive_version,
-                        ),
+                        path=doc.archive_path if use_archive else doc.source_path,
+                        mime_type="application/pdf" if use_archive else doc.mime_type,
+                        friendly_name=doc.get_public_filename(archive=use_archive),
                     ),
                 )
 
@@ -2156,7 +2202,7 @@ class DocumentViewSet(
             raise Http404
 
         try:
-            doc_name, doc_data = serializer.validated_data.get("document")
+            doc_name, doc_file = serializer.validated_data.get("document")
             version_label = serializer.validated_data.get("version_label")
 
             t = int(mktime(datetime.now().timetuple()))
@@ -2167,7 +2213,9 @@ class DocumentViewSet(
                 pathvalidate.sanitize_filename(doc_name),
             )
 
-            temp_file_path.write_bytes(doc_data)
+            with temp_file_path.open("wb") as scratch_file:
+                for chunk in doc_file.chunks():
+                    scratch_file.write(chunk)
 
             os.utime(temp_file_path, times=(t, t))
 
@@ -2222,6 +2270,98 @@ class DocumentViewSet(
         ):
             raise Http404
         return version_doc
+
+    @extend_schema(
+        operation_id="documents_run_zone_ocr",
+        parameters=[
+            OpenApiParameter(
+                name="version",
+                type=OpenApiTypes.INT,
+                location=OpenApiParameter.QUERY,
+                description="File version ID. Defaults to the latest version.",
+            ),
+        ],
+        request=RunZoneOcrSerializer,
+        responses={
+            (200, "application/json"): RunZoneOcrResponseSerializer,
+            (404, "application/json"): OcrErrorSerializer,
+        },
+    )
+    @action(
+        methods=["post"],
+        detail=True,
+        url_path="run-zone-ocr",
+        permission_classes=[IsAuthenticated],
+    )
+    def run_zone_ocr(self, request: Request, pk: str | None = None) -> HttpResponse:
+        """
+        Queue zone-based OCR extraction on this document, with the given
+        template or with every template that matches it. The file version
+        given by the version parameter is run when it is not the root
+        document. Responds with the task id, or skipped when no template
+        applies.
+        """
+        serializer = RunZoneOcrSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+        template = serializer.validated_data.get("template")
+
+        document: Document = get_object_or_404(
+            Document.objects.select_related("root_document__owner"),
+            pk=pk,
+        )
+        user = cast("User", request.user)
+        if not user.has_perm(
+            "documents.change_document",
+        ) or not has_perms_owner_aware(user, "change_document", document):
+            return HttpResponseForbidden("Insufficient permissions")
+
+        from documents.zone_ocr import ZoneOcrSkipReason
+        from documents.zone_ocr import get_templates_for_document
+        from documents.zone_ocr import resolve_zone_source
+
+        resolution = resolve_effective_document(document, request)
+        if resolution.error == VersionResolutionError.INVALID:
+            raise NotFound("Invalid version parameter")
+        file_document = resolution.document
+        if file_document is None:
+            raise Http404
+
+        if template is None and not get_templates_for_document(
+            file_document,
+            requester=user,
+        ):
+            return Response(
+                {
+                    "result": "skipped",
+                    "reason": ZoneOcrSkipReason.NO_TEMPLATE,
+                },
+            )
+
+        if resolve_zone_source(file_document) is None:
+            return Response(
+                {"error": "Document file not found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        parameters: dict[str, Any] = {"resolve_latest": False}
+        if template is not None:
+            parameters["template"] = template.pk
+        try:
+            return queue_bulk_operation(
+                user,
+                bulk_edit.run_zone_ocr,
+                [file_document.pk],
+                parameters,
+                from_webui=serializer.validated_data["from_webui"],
+            )
+        except Exception as e:
+            logger.warning(f"An error occurred performing document zone OCR: {e!s}")
+            return HttpResponseBadRequest(
+                "Error performing document zone OCR, check logs for more detail.",
+            )
 
     @extend_schema(
         operation_id="documents_delete_version",
@@ -2326,6 +2466,7 @@ class DocumentViewSet(
                     required=False,
                     allow_null=True,
                 ),
+                "version_index": serializers.IntegerField(allow_null=True),
                 "is_root": serializers.BooleanField(),
             },
         ),
@@ -2376,6 +2517,7 @@ class DocumentViewSet(
             {
                 "id": version_doc.id,
                 "added": version_doc.added,
+                "version_index": version_doc.version_index,
                 "version_label": version_doc.version_label,
                 "checksum": version_doc.checksum,
                 "is_root": version_doc.id == root_doc.id,
@@ -2441,7 +2583,7 @@ class ChatStreamingView(GenericAPIView[Any]):
             user=request.user,
         )
 
-        response = StreamingHttpResponse(
+        return StreamingHttpResponse(
             stream_chat_with_documents(
                 query_str=question,
                 documents=documents,
@@ -2450,7 +2592,6 @@ class ChatStreamingView(GenericAPIView[Any]):
             ),
             content_type="text/event-stream",
         )
-        return response
 
 
 @extend_schema_view(
@@ -2708,13 +2849,10 @@ class UnifiedSearchViewSet(DocumentViewSet):
                 if get_boolean(
                     str(request.query_params.get("include_selection_data", "false")),
                 ):
-                    # NOTE: pk__in=ordered_ids generates a large SQL IN clause
-                    # for big result sets.  Acceptable today but may need a temp
-                    # table or chunked approach if selection_data becomes slow
-                    # at scale (tens of thousands of matching documents).
                     response.data["selection_data"] = (
                         self._get_selection_data_for_queryset(
-                            filtered_qs.filter(pk__in=result.ordered_ids),
+                            filtered_qs,
+                            search_ids=result.ordered_ids,
                         )
                     )
                 return response
@@ -2747,6 +2885,13 @@ class UnifiedSearchViewSet(DocumentViewSet):
         return Response(max_asn + 1)
 
 
+LOG_FILES = {
+    "paperless": "paperless.log",
+    "mail": "mail.log",
+    "celery": "celery.log",
+}
+
+
 @extend_schema_view(
     list=extend_schema(
         description="Logs view",
@@ -2764,6 +2909,7 @@ class UnifiedSearchViewSet(DocumentViewSet):
                 name="id",
                 type=OpenApiTypes.STR,
                 location=OpenApiParameter.PATH,
+                enum=list(LOG_FILES),
             ),
             OpenApiParameter(
                 name="limit",
@@ -2784,18 +2930,12 @@ class UnifiedSearchViewSet(DocumentViewSet):
 class LogViewSet(ViewSet):
     permission_classes = (IsAuthenticated, PaperlessAdminPermissions)
 
-    ALLOWED_LOG_FILES = {
-        "paperless": "paperless.log",
-        "mail": "mail.log",
-        "celery": "celery.log",
-    }
-
     def get_log_file(self, log_key: str) -> Path:
-        return Path(settings.LOGGING_DIR) / self.ALLOWED_LOG_FILES[log_key]
+        return Path(settings.LOGGING_DIR) / LOG_FILES[log_key]
 
     def retrieve(self, request, *args, **kwargs):
         log_key = kwargs.get("pk")
-        if log_key not in self.ALLOWED_LOG_FILES:
+        if log_key not in LOG_FILES:
             raise Http404
 
         log_file = self.get_log_file(log_key)
@@ -2824,9 +2964,7 @@ class LogViewSet(ViewSet):
 
     def list(self, request, *args, **kwargs):
         existing_logs = [
-            log_key
-            for log_key in self.ALLOWED_LOG_FILES
-            if self.get_log_file(log_key).is_file()
+            log_key for log_key in LOG_FILES if self.get_log_file(log_key).is_file()
         ]
         return Response(existing_logs)
 
@@ -2922,11 +3060,15 @@ class DocumentSelectionMixin:
             root_document__isnull=True,
         )
         # orm-filtered docs
-        filtered_documents = DocumentFilterSet(
+        filterset = DocumentFilterSet(
             data=orm_filters,
             queryset=permitted_documents,
             user=user,
-        ).qs.distinct()
+        )
+        # .qs silently drops an invalid filter, which would select every document
+        if not filterset.is_valid():
+            raise translate_validation(filterset.errors)
+        filtered_documents = filterset.qs.distinct()
         # tantivy-filtered docs (if search params provided)
         search_filtered_ids = self._get_search_document_ids(
             user=user,
@@ -2941,115 +3083,56 @@ class DocumentSelectionMixin:
         return list(filtered_documents.values_list("pk", flat=True))
 
 
+def queue_bulk_operation(
+    user: User,
+    method: Callable[..., Any],
+    documents: list[int],
+    parameters: dict[str, Any],
+    *,
+    from_webui: bool,
+) -> Response:
+    """
+    Validate the parameters against the bulk edit method, queue it as a tracked
+    bulk operation task and return the task id.
+    """
+    if "update_callback" in parameters:
+        raise ValueError("Unsupported bulk operation parameter: update_callback")
+    trigger_source = (
+        PaperlessTask.TriggerSource.WEB_UI
+        if from_webui
+        else PaperlessTask.TriggerSource.API_UPLOAD
+    )
+    final_parameters = parameters.copy()
+    if method.__name__ in USER_OPERATIONS:
+        final_parameters["user"] = user
+    if method.__name__ in TRIGGER_SOURCE_OPERATIONS:
+        final_parameters["trigger_source"] = trigger_source
+    signature(method).bind(documents, **final_parameters)
+    task = execute_bulk_operation.apply_async(
+        kwargs={
+            "operation": method.__name__,
+            "document_ids": documents,
+            "parameters": parameters,
+            "user_id": user.pk,
+            "trigger_source": trigger_source,
+        },
+        headers={"trigger_source": trigger_source},
+    )
+    return Response({"result": "OK", "task_id": task.id})
+
+
 class DocumentOperationPermissionMixin(PassUserMixin, DocumentSelectionMixin):
     permission_classes = (IsAuthenticated,)
     parser_classes = (parsers.JSONParser,)
-    METHOD_NAMES_REQUIRING_USER = {
-        "split",
-        "merge",
-        "rotate",
-        "delete_pages",
-        "edit_pdf",
-        "remove_password",
-        "merge_as_versions",
-    }
-    # merge_as_versions doesn't queue any consume tasks
-    METHOD_NAMES_REQUIRING_TRIGGER_SOURCE = METHOD_NAMES_REQUIRING_USER - {
-        "merge_as_versions",
-    }
 
-    def _has_document_permissions(
-        self,
-        *,
-        user: User,
-        documents: list[int],
-        method,
-        parameters: dict[str, Any],
-    ) -> bool:
-        if user.is_superuser:
-            return True
-
-        root_docs = {
-            get_root_document(doc)
-            for doc in Document.objects.select_related(
-                "owner",
-                "root_document__owner",
-            ).filter(pk__in=documents)
-        }
-        user_is_owner_of_all_documents = all(
-            (doc.owner == user or doc.owner is None) for doc in root_docs
+    def _queue_bulk_operation(self, method, documents, parameters, from_webui):
+        return queue_bulk_operation(
+            cast("User", self.request.user),
+            method,
+            documents,
+            parameters,
+            from_webui=from_webui,
         )
-
-        # check global and object permissions for all documents
-        has_perms = (
-            user.has_perm(
-                "documents.change_document",
-            )
-            and not Document.global_objects.filter(pk__in=documents)
-            .exclude(pk__in=permitted_document_ids(user, perm="change_document"))
-            .exists()
-        )
-
-        # check ownership for methods that change original document
-        if (
-            (
-                has_perms
-                and method
-                in [
-                    bulk_edit.set_permissions,
-                    bulk_edit.delete,
-                    bulk_edit.rotate,
-                    bulk_edit.delete_pages,
-                    bulk_edit.edit_pdf,
-                    bulk_edit.merge_as_versions,
-                    bulk_edit.remove_password,
-                ]
-            )
-            or (
-                method in [bulk_edit.merge, bulk_edit.split]
-                and parameters.get("delete_originals")
-            )
-            or (method == bulk_edit.edit_pdf and parameters.get("update_document"))
-        ):
-            has_perms = has_perms and user_is_owner_of_all_documents
-
-        # check global add permissions for methods that create documents
-        if (
-            has_perms
-            and (
-                method in [bulk_edit.split, bulk_edit.merge]
-                or (
-                    method in [bulk_edit.edit_pdf, bulk_edit.remove_password]
-                    and not parameters.get("update_document")
-                )
-            )
-            and not user.has_perm("documents.add_document")
-        ):
-            has_perms = False
-
-        # check global delete permissions for methods that delete documents
-        if (
-            has_perms
-            and (
-                method == bulk_edit.delete
-                # Sources stop being documents of their own, and removing one
-                # again afterwards needs delete_document
-                or method == bulk_edit.merge_as_versions
-                or (
-                    method in [bulk_edit.merge, bulk_edit.split]
-                    and parameters.get("delete_originals")
-                )
-                or (
-                    method in [bulk_edit.edit_pdf, bulk_edit.remove_password]
-                    and parameters.get("delete_original")
-                    and not parameters.get("update_document")
-                )
-            )
-            and not user.has_perm("documents.delete_document")
-        ):
-            has_perms = False
-
-        return has_perms
 
     def _execute_document_action(
         self,
@@ -3077,16 +3160,7 @@ class DocumentOperationPermissionMixin(PassUserMixin, DocumentSelectionMixin):
         user = self.request.user
         from_webui = validated_data.get("from_webui", False)
 
-        if method.__name__ in self.METHOD_NAMES_REQUIRING_USER:
-            parameters["user"] = user
-        if method.__name__ in self.METHOD_NAMES_REQUIRING_TRIGGER_SOURCE:
-            parameters["trigger_source"] = (
-                PaperlessTask.TriggerSource.WEB_UI
-                if from_webui
-                else PaperlessTask.TriggerSource.API_UPLOAD
-            )
-
-        if not self._has_document_permissions(
+        if not has_document_operation_permissions(
             user=user,
             documents=documents,
             method=method,
@@ -3095,8 +3169,12 @@ class DocumentOperationPermissionMixin(PassUserMixin, DocumentSelectionMixin):
             return HttpResponseForbidden("Insufficient permissions")
 
         try:
-            result = method(documents, **parameters)
-            return Response({"result": result})
+            return self._queue_bulk_operation(
+                method,
+                documents,
+                parameters,
+                from_webui,
+            )
         except Exception as e:
             logger.warning(f"An error occurred performing {operation_label}: {e!s}")
             return HttpResponseBadRequest(
@@ -3117,66 +3195,14 @@ class DocumentOperationPermissionMixin(PassUserMixin, DocumentSelectionMixin):
                 name="BulkEditDocumentsResult",
                 fields={
                     "result": serializers.CharField(),
+                    "task_id": serializers.CharField(),
                 },
             ),
         },
     ),
 )
 class BulkEditView(DocumentOperationPermissionMixin):
-    MODIFIED_FIELD_BY_METHOD = {
-        "set_correspondent": "correspondent",
-        "set_document_type": "document_type",
-        "set_storage_path": "storage_path",
-        "add_tag": "tags",
-        "remove_tag": "tags",
-        "modify_tags": "tags",
-        "modify_custom_fields": "custom_fields",
-        "set_permissions": None,
-        "delete": "deleted_at",
-        # These operations create new documents/versions no longer altering
-        # fields on the selected document in place
-        "rotate": None,
-        "delete_pages": None,
-        "split": None,
-        "merge": None,
-        "edit_pdf": None,
-        "reprocess": "checksum",
-        "remove_password": None,
-    }
-
     serializer_class = BulkEditSerializer
-
-    @staticmethod
-    def _snapshot_field(doc_ids: list[int], field: str) -> dict[int, Any]:
-        """
-        Returns each document's current value of field, for the audit log.
-
-        Tags and custom fields are one row per value, so they are gathered
-        into a sorted list of pks per document (empty when there are none).
-        Reading them through Document.values() instead would join those rows
-        and return one arbitrary value per document.
-        """
-        if field == "tags":
-            rows = (
-                Document.tags.through.objects.filter(document_id__in=doc_ids)
-                .order_by("tag_id")
-                .values_list("document_id", "tag_id")
-            )
-        elif field == "custom_fields":
-            rows = (
-                CustomFieldInstance.objects.filter(document_id__in=doc_ids)
-                .order_by("pk")
-                .values_list("document_id", "pk")
-            )
-        else:
-            return dict(
-                Document.objects.filter(pk__in=doc_ids).values_list("pk", field),
-            )
-
-        values: dict[int, list[int]] = {doc_id: [] for doc_id in doc_ids}
-        for doc_id, pk in rows:
-            values[doc_id].append(pk)
-        return values
 
     def post(self, request, *args, **kwargs):
         request_method = request.data.get("method")
@@ -3205,15 +3231,7 @@ class BulkEditView(DocumentOperationPermissionMixin):
             user=user,
             validated_data=serializer.validated_data,
         )
-        if method.__name__ in self.METHOD_NAMES_REQUIRING_USER:
-            parameters["user"] = user
-        if method.__name__ in self.METHOD_NAMES_REQUIRING_TRIGGER_SOURCE:
-            parameters["trigger_source"] = (
-                PaperlessTask.TriggerSource.WEB_UI
-                if from_webui
-                else PaperlessTask.TriggerSource.API_UPLOAD
-            )
-        if not self._has_document_permissions(
+        if not has_document_operation_permissions(
             user=user,
             documents=documents,
             method=method,
@@ -3222,31 +3240,12 @@ class BulkEditView(DocumentOperationPermissionMixin):
             return HttpResponseForbidden("Insufficient permissions")
 
         try:
-            modified_field = self.MODIFIED_FIELD_BY_METHOD.get(method.__name__, None)
-            if settings.AUDIT_LOG_ENABLED and modified_field:
-                old_values = self._snapshot_field(documents, modified_field)
-
-            result = method(documents, **parameters)
-
-            if settings.AUDIT_LOG_ENABLED and modified_field:
-                new_values = self._snapshot_field(documents, modified_field)
-                for doc in Document.objects.filter(pk__in=documents):
-                    LogEntry.objects.log_create(
-                        instance=doc,
-                        changes={
-                            modified_field: [
-                                old_values[doc.pk],
-                                new_values[doc.pk],
-                            ],
-                        },
-                        action=LogEntry.Action.UPDATE,
-                        actor=user,
-                        additional_data={
-                            "reason": f"Bulk edit: {method.__name__}",
-                        },
-                    )
-
-            return Response({"result": result})
+            return self._queue_bulk_operation(
+                method,
+                documents,
+                parameters,
+                from_webui,
+            )
         except Exception as e:
             logger.warning(f"An error occurred performing bulk edit: {e!s}")
             return HttpResponseBadRequest(
@@ -3263,6 +3262,7 @@ class BulkEditView(DocumentOperationPermissionMixin):
                 name="RotateDocumentsResult",
                 fields={
                     "result": serializers.CharField(),
+                    "task_id": serializers.CharField(),
                 },
             ),
         },
@@ -3290,6 +3290,7 @@ class RotateDocumentsView(DocumentOperationPermissionMixin):
                 name="MergeDocumentsResult",
                 fields={
                     "result": serializers.CharField(),
+                    "task_id": serializers.CharField(),
                 },
             ),
         },
@@ -3317,6 +3318,7 @@ class MergeDocumentsView(DocumentOperationPermissionMixin):
                 name="MergeDocumentsAsVersionsResult",
                 fields={
                     "result": serializers.CharField(),
+                    "task_id": serializers.CharField(),
                 },
             ),
         },
@@ -3344,6 +3346,7 @@ class MergeDocumentsAsVersionsView(DocumentOperationPermissionMixin):
                 name="DeleteDocumentsResult",
                 fields={
                     "result": serializers.CharField(),
+                    "task_id": serializers.CharField(),
                 },
             ),
         },
@@ -3371,6 +3374,7 @@ class DeleteDocumentsView(DocumentOperationPermissionMixin):
                 name="ReprocessDocumentsResult",
                 fields={
                     "result": serializers.CharField(),
+                    "task_id": serializers.CharField(),
                 },
             ),
         },
@@ -3391,6 +3395,37 @@ class ReprocessDocumentsView(DocumentOperationPermissionMixin):
 
 @extend_schema_view(
     post=extend_schema(
+        operation_id="documents_run_zone_ocr_bulk",
+        description="Run OCR template zone extraction on selected documents",
+        responses={
+            200: inline_serializer(
+                name="RunZoneOcrDocumentsResult",
+                fields={
+                    "result": serializers.CharField(),
+                    "task_id": serializers.CharField(),
+                },
+            ),
+        },
+    ),
+)
+class RunZoneOcrDocumentsView(DocumentOperationPermissionMixin):
+    serializer_class = RunZoneOcrDocumentsSerializer
+
+    def post(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponse:
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        template = serializer.validated_data.get("template")
+        if template is not None:
+            serializer.validated_data["template"] = template.pk
+        return self._execute_document_action(
+            method=bulk_edit.run_zone_ocr,
+            validated_data=serializer.validated_data,
+            operation_label="document zone OCR",
+        )
+
+
+@extend_schema_view(
+    post=extend_schema(
         operation_id="documents_edit_pdf",
         description="Perform PDF edit operations on a selected document",
         responses={
@@ -3398,6 +3433,7 @@ class ReprocessDocumentsView(DocumentOperationPermissionMixin):
                 name="EditPdfDocumentsResult",
                 fields={
                     "result": serializers.CharField(),
+                    "task_id": serializers.CharField(),
                 },
             ),
         },
@@ -3425,6 +3461,7 @@ class EditPdfDocumentsView(DocumentOperationPermissionMixin):
                 name="RemovePasswordDocumentsResult",
                 fields={
                     "result": serializers.CharField(),
+                    "task_id": serializers.CharField(),
                 },
             ),
         },
@@ -3466,7 +3503,7 @@ class PostDocumentView(GenericAPIView[Any]):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        doc_name, doc_data = serializer.validated_data.get("document")
+        doc_name, doc_file = serializer.validated_data.get("document")
         doc_name = normalize("NFC", doc_name)
         correspondent_id = serializer.validated_data.get("correspondent")
         document_type_id = serializer.validated_data.get("document_type")
@@ -3486,7 +3523,9 @@ class PostDocumentView(GenericAPIView[Any]):
             pathvalidate.sanitize_filename(doc_name),
         )
 
-        temp_file_path.write_bytes(doc_data)
+        with temp_file_path.open("wb") as scratch_file:
+            for chunk in doc_file.chunks():
+                scratch_file.write(chunk)
 
         os.utime(temp_file_path, times=(t, t))
 
@@ -3701,7 +3740,10 @@ class SearchAutoCompleteView(GenericAPIView[Any]):
             return HttpResponseBadRequest("Term required")
 
         if "limit" in request.query_params:
-            limit = int(request.query_params["limit"])
+            try:
+                limit = int(request.query_params["limit"])
+            except ValueError:
+                return HttpResponseBadRequest("Invalid limit")
             if limit <= 0:
                 return HttpResponseBadRequest("Invalid limit")
         else:
@@ -3977,7 +4019,36 @@ class GlobalSearchView(PassUserMixin):
     get=extend_schema(
         description="Get statistics for the current user",
         responses={
-            (200, "application/json"): OpenApiTypes.OBJECT,
+            (200, "application/json"): inline_serializer(
+                name="Statistics",
+                fields={
+                    "documents_total": serializers.IntegerField(),
+                    "documents_inbox": serializers.IntegerField(allow_null=True),
+                    "inbox_tag": serializers.IntegerField(
+                        allow_null=True,
+                        help_text="The first inbox tag, kept for backwards compatibility",
+                    ),
+                    "inbox_tags": serializers.ListField(
+                        child=serializers.IntegerField(),
+                        allow_null=True,
+                    ),
+                    "document_file_type_counts": serializers.ListField(
+                        child=inline_serializer(
+                            name="MimeTypeCount",
+                            fields={
+                                "mime_type": serializers.CharField(),
+                                "mime_type_count": serializers.IntegerField(),
+                            },
+                        ),
+                    ),
+                    "character_count": serializers.IntegerField(),
+                    "tag_count": serializers.IntegerField(),
+                    "correspondent_count": serializers.IntegerField(),
+                    "document_type_count": serializers.IntegerField(),
+                    "storage_path_count": serializers.IntegerField(),
+                    "current_asn": serializers.IntegerField(),
+                },
+            ),
         },
     ),
 )
@@ -4054,7 +4125,7 @@ class StatisticsView(GenericAPIView[Any]):
             for row in mime_type_stats
         ]
 
-        current_asn = Document.objects.aggregate(
+        current_asn = documents.aggregate(
             Max("archive_serial_number", default=0),
         ).get(
             "archive_serial_number__max",
@@ -4325,11 +4396,150 @@ class UiSettingsView(GenericAPIView[Any]):
         )
 
 
+GITHUB_CACHE_KEY = "github_data:%s"
+GITHUB_RELEASES_CACHE_TIMEOUT = 60 * 60 * 12
+GITHUB_REQUEST_TIMEOUT = 5
+
+
+GITHUB_RELEASES_URL = (
+    "https://api.github.com/repos/paperless-ngx/paperless-ngx/releases"
+)
+GITHUB_RELEASES_PER_PAGE = 10
+# Caps how far back a range can walk, e.g. for a bad `since`
+GITHUB_RELEASES_MAX_PAGES = 3
+
+
+def _fetch_github_releases_json(url: str, params: dict | None = None) -> Any | None:
+    try:
+        resp = httpx.get(
+            url,
+            params=params,
+            # GitHub renders release bodies as HTML
+            headers={"Accept": "application/vnd.github.html+json"},
+            timeout=GITHUB_REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        return resp.json()
+    except ValueError as e:
+        logger.debug(f"An error occurred parsing GitHub releases json: {e}")
+    except httpx.HTTPError as e:
+        logger.debug(f"An error occurred fetching GitHub releases: {e}")
+    return None
+
+
+def _parse_github_release(release: dict[str, Any]) -> dict[str, Any] | None:
+    if release.get("draft") or release.get("prerelease"):
+        return None
+    try:
+        # Some early tags used ngx-x.y.z
+        release_version = packaging_version.parse(
+            release["tag_name"].removeprefix("ngx-"),
+        )
+    except packaging_version.InvalidVersion:
+        return None
+    return {
+        "version": str(release_version),
+        "name": release.get("name") or release["tag_name"],
+        "body_html": release.get("body_html") or "",
+        "html_url": release["html_url"],
+        "published_at": release.get("published_at"),
+    }
+
+
+def get_github_release(version_str: str) -> dict[str, Any] | None:
+    """
+    Fetch a single pngx release from GitHub by version.
+    """
+    cache_key = GITHUB_CACHE_KEY % f"release:{version_str}"
+    release = cache.get(cache_key)
+    if release is not None:
+        return release
+    data = _fetch_github_releases_json(f"{GITHUB_RELEASES_URL}/tags/v{version_str}")
+    if data is None:
+        return None
+    try:
+        release = _parse_github_release(data)
+    except (KeyError, TypeError, AttributeError) as e:
+        logger.debug(f"An error occurred parsing GitHub release json: {e}")
+        return None
+    if release is not None:
+        cache.set(cache_key, release, GITHUB_RELEASES_CACHE_TIMEOUT)
+    return release
+
+
+def get_github_releases(
+    since: packaging_version.Version,
+    until: packaging_version.Version,
+) -> list[dict[str, Any]] | None:
+    """
+    Fetch pngx releases from GitHub after `since` up to and including `until`,
+    newest first.
+    """
+    # Keyed on the range so an upgrade (pill) or a newly detected release
+    # (update available) changes `until` and gets a fresh fetch
+    cache_key = GITHUB_CACHE_KEY % f"releases:{since}:{until}"
+    releases = cache.get(cache_key)
+    if releases is not None:
+        return releases
+    releases = []
+    # Releases are listed newest first, so stop paging once we reach `since`
+    for page in range(1, GITHUB_RELEASES_MAX_PAGES + 1):
+        data = _fetch_github_releases_json(
+            GITHUB_RELEASES_URL,
+            params={"per_page": GITHUB_RELEASES_PER_PAGE, "page": page},
+        )
+        if data is None:
+            return None
+        try:
+            batch = [r for r in map(_parse_github_release, data) if r is not None]
+        except (KeyError, TypeError, AttributeError) as e:
+            logger.debug(f"An error occurred parsing GitHub releases json: {e}")
+            return None
+        releases.extend(batch)
+        if len(data) < GITHUB_RELEASES_PER_PAGE or any(
+            packaging_version.parse(r["version"]) <= since for r in batch
+        ):
+            break
+    releases = [
+        r for r in releases if since < packaging_version.parse(r["version"]) <= until
+    ]
+    cache.set(cache_key, releases, GITHUB_RELEASES_CACHE_TIMEOUT)
+    return releases
+
+
+def get_github_stars() -> int | None:
+    """
+    Fetch the number of stars for the Paperless-NGX repository from GitHub.
+    """
+    count = cache.get(GITHUB_CACHE_KEY % "stars")
+    if count is not None:
+        return count
+    try:
+        resp = httpx.get(
+            "https://api.github.com/repos/paperless-ngx/paperless-ngx",
+            headers={"Accept": "application/vnd.github+json"},
+            timeout=GITHUB_REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        count = resp.json()["stargazers_count"]
+    except Exception as e:
+        logger.debug(f"An error occurred fetching GitHub stars: {e}")
+        return None
+    cache.set(GITHUB_CACHE_KEY % "stars", count, 60 * 60)
+    return count
+
+
 @extend_schema_view(
     get=extend_schema(
         description="Get the current version of the Paperless-NGX server",
         responses={
-            (200, "application/json"): OpenApiTypes.OBJECT,
+            (200, "application/json"): inline_serializer(
+                name="RemoteVersion",
+                fields={
+                    "version": serializers.CharField(),
+                    "update_available": serializers.BooleanField(),
+                },
+            ),
         },
     ),
 )
@@ -4368,6 +4578,73 @@ class RemoteVersionView(GenericAPIView[Any]):
             {
                 "version": remote_version,
                 "update_available": is_greater_than_current,
+            },
+        )
+
+
+@extend_schema_view(
+    get=extend_schema(
+        description=(
+            "Get release notes from GitHub for releases newer than `since`, "
+            "up to and including `until` (default: the running version). "
+            "Without `since`, only the `until` version's notes are returned."
+        ),
+        parameters=[
+            OpenApiParameter(
+                name="since",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=False,
+            ),
+            OpenApiParameter(
+                name="until",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=False,
+            ),
+        ],
+        responses={
+            (200, "application/json"): inline_serializer(
+                name="ReleaseNotes",
+                fields={
+                    "version": serializers.CharField(),
+                    "releases": serializers.ListField(
+                        child=serializers.DictField(),
+                        help_text="GitHub release objects",
+                    ),
+                    "stars": serializers.IntegerField(allow_null=True),
+                },
+            ),
+        },
+    ),
+)
+class ReleaseNotesView(GenericAPIView[Any]):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, format=None):
+        current_version = packaging_version.parse(version.__full_version_str__)
+        since = until = None
+        try:
+            if since_param := request.query_params.get("since"):
+                since = packaging_version.parse(since_param)
+            if until_param := request.query_params.get("until"):
+                until = packaging_version.parse(until_param)
+        except packaging_version.InvalidVersion:
+            return HttpResponseBadRequest("Invalid version")
+        # Newer releases can be requested e.g. for "update available"
+        until = until or current_version
+
+        if since is None:
+            release = get_github_release(str(until))
+            releases = [release] if release else []
+        else:
+            releases = get_github_releases(since, until) or []
+
+        return Response(
+            {
+                "version": version.__full_version_str__,
+                "releases": releases,
+                "stars": get_github_stars(),
             },
         )
 
@@ -4753,7 +5030,7 @@ class ShareLinkBundleViewSet(PassUserMixin, ModelViewSet[ShareLinkBundle]):
 
     def get_permissions(self):
         permissions = super().get_permissions()
-        if self.action == "create":
+        if self.action in {"create", "rebuild"}:
             permissions.append(ViewDocumentsPermissions())
         return permissions
 
@@ -4839,6 +5116,12 @@ class ShareLinkBundleViewSet(PassUserMixin, ModelViewSet[ShareLinkBundle]):
     @action(detail=True, methods=["post"])
     def rebuild(self, request, pk=None):
         bundle = self.get_object()
+        if bundle.documents.exclude(
+            pk__in=permitted_document_ids(request.user),
+        ).exists():
+            raise PermissionDenied(
+                _("Insufficient permissions to rebuild this bundle."),
+            )
         if bundle.status == ShareLinkBundle.Status.PROCESSING:
             return Response(
                 {"detail": _("Bundle is already being processed.")},
@@ -5054,19 +5337,18 @@ class BulkEditObjectsView(PassUserMixin):
             user_permitted_objects = object_class.objects.filter(
                 id__in=permitted_object_ids(user, object_class, perm_codename),
             )
-            objs = filterset_class(
+            filterset = filterset_class(
                 data=filters,
                 queryset=user_permitted_objects,
-            ).qs
+            )
+            # .qs silently drops an invalid filter, which would select every object
+            if not filterset.is_valid():
+                raise translate_validation(filterset.errors)
+            objs = filterset.qs
             if object_type == "tags":
                 editable_ids = set(user_permitted_objects.values_list("pk", flat=True))
                 all_ids = set(objs.values_list("pk", flat=True))
-                for tag in objs:
-                    all_ids.update(
-                        descendant.pk
-                        for descendant in tag.get_descendants()
-                        if descendant.pk in editable_ids
-                    )
+                all_ids.update(Tag.get_hierarchy().descendants(all_ids) & editable_ids)
                 objs = object_class.objects.filter(pk__in=all_ids)
             objs = objs.select_related("owner")
             object_ids = list(objs.values_list("pk", flat=True))
@@ -5074,6 +5356,9 @@ class BulkEditObjectsView(PassUserMixin):
             objs = object_class.objects.select_related("owner").filter(
                 pk__in=object_ids,
             )
+
+        if object_type == "tags" and operation == "delete":
+            objs = _with_tag_descendants(objs)
 
         if not user.is_superuser:
             perm = f"documents.{perm_codename}"
@@ -5174,6 +5459,8 @@ class WorkflowViewSet(ModelViewSet[Workflow]):
 
     serializer_class = WorkflowSerializer
     pagination_class = StandardPagination
+    filter_backends = (DjangoFilterBackend,)
+    filterset_class = WorkflowFilterSet
 
     model = Workflow
 
@@ -5268,7 +5555,9 @@ class CustomFieldViewSet(PermissionsAwareDocumentCountMixin, ModelViewSet[Custom
                             "migration_status": inline_serializer(
                                 name="MigrationStatus",
                                 fields={
-                                    "latest_migration": serializers.CharField(),
+                                    "latest_migration": serializers.CharField(
+                                        allow_null=True,
+                                    ),
                                     "unapplied_migrations": serializers.ListSerializer(
                                         child=serializers.CharField(),
                                     ),
@@ -5327,6 +5616,8 @@ class CustomFieldViewSet(PermissionsAwareDocumentCountMixin, ModelViewSet[Custom
 class SystemStatusView(PassUserMixin):
     permission_classes = (IsAuthenticated,)
     TASK_SUMMARY_DAYS = 30
+    # Seconds to wait on the broker before reporting it as unreachable
+    BROKER_SOCKET_TIMEOUT = 5
 
     def get(self, request, format=None):
         if not has_system_status_permission(request.user):
@@ -5343,6 +5634,8 @@ class SystemStatusView(PassUserMixin):
         db_conn = connections["default"]
         db_url = str(db_conn.settings_dict["NAME"])
         db_error = None
+        all_migrations: list[str] = []
+        applied_migrations: list[str] = []
 
         try:
             db_conn.ensure_connection()
@@ -5353,7 +5646,8 @@ class SystemStatusView(PassUserMixin):
                 f"{m.app}.{m.name}"
                 for m in MigrationRecorder.Migration.objects.all().order_by("id")
             ]
-        except Exception as e:  # pragma: no cover
+        except Exception as e:
+            all_migrations = []
             applied_migrations = []
             db_status = "ERROR"
             logger.exception(
@@ -5369,7 +5663,11 @@ class SystemStatusView(PassUserMixin):
         if redis_url_parsed.hostname is not None:
             redis_constructed_url += f":{redis_url_parsed.port}"
         redis_error = None
-        with Redis.from_url(url=redis_url) as client:
+        with Redis.from_url(
+            url=redis_url,
+            socket_timeout=self.BROKER_SOCKET_TIMEOUT,
+            socket_connect_timeout=self.BROKER_SOCKET_TIMEOUT,
+        ) as client:
             try:
                 client.ping()
                 redis_status = "OK"
@@ -5384,12 +5682,22 @@ class SystemStatusView(PassUserMixin):
         celery_url = None
         try:
             celery_ping = None
-            for ping_attempt in range(3):
-                celery_ping = celery_app.control.inspect().ping()
-                if celery_ping:
-                    break
-                if ping_attempt < 2:
-                    sleep(0.25)
+            # Use a dedicated connection with socket timeouts. Without them a
+            # stalled broker blocks this request (and its DB connection) forever
+            with celery_app.connection_for_read(
+                transport_options={
+                    "socket_timeout": self.BROKER_SOCKET_TIMEOUT,
+                    "socket_connect_timeout": self.BROKER_SOCKET_TIMEOUT,
+                },
+            ) as celery_connection:
+                for ping_attempt in range(3):
+                    celery_ping = celery_app.control.inspect(
+                        connection=celery_connection,
+                    ).ping()
+                    if celery_ping:
+                        break
+                    if ping_attempt < 2:
+                        sleep(0.25)
 
             if not celery_ping:
                 celery_active = "WARNING"
@@ -5416,12 +5724,19 @@ class SystemStatusView(PassUserMixin):
         index_error = None
         try:
             from documents.search import get_backend
+            from documents.search import needs_rebuild
 
             get_backend()  # triggers open/rebuild; raises on error
             index_status = "OK"
             # Use the most-recently modified file in the index directory as a proxy
             # for last index write time (Tantivy has no single last_modified() call).
             index_dir = settings.INDEX_DIR
+            if needs_rebuild(index_dir):
+                index_status = "WARNING"
+                index_error = (
+                    "Index is incomplete or being rebuilt. If no rebuild is "
+                    "running, run 'document_index reindex'."
+                )
             mtimes = [p.stat().st_mtime for p in index_dir.iterdir() if p.is_file()]
             index_last_modified = (
                 make_aware(datetime.fromtimestamp(max(mtimes))) if mtimes else None
@@ -5549,7 +5864,9 @@ class SystemStatusView(PassUserMixin):
                     "status": db_status,
                     "error": db_error,
                     "migration_status": {
-                        "latest_migration": applied_migrations[-1],
+                        "latest_migration": (
+                            applied_migrations[-1] if applied_migrations else None
+                        ),
                         "unapplied_migrations": [
                             m for m in all_migrations if m not in applied_migrations
                         ],
@@ -5580,6 +5897,26 @@ class SystemStatusView(PassUserMixin):
         )
 
 
+@extend_schema_view(
+    get=extend_schema(
+        description="List the documents in the trash",
+        responses={(200, "application/json"): DocumentSerializer(many=True)},
+    ),
+    post=extend_schema(
+        description="Restore documents from the trash, or delete them permanently",
+        responses={
+            (200, "application/json"): inline_serializer(
+                name="TrashActionResult",
+                fields={
+                    "result": serializers.CharField(),
+                    "doc_ids": serializers.ListField(
+                        child=serializers.IntegerField(),
+                    ),
+                },
+            ),
+        },
+    ),
+)
 class TrashView(ListModelMixin, PassUserMixin):
     permission_classes = (IsAuthenticated, TrashPermissions)
     serializer_class = TrashSerializer
@@ -5681,3 +6018,194 @@ def serve_logo(request: HttpRequest, filename: str | None = None) -> FileRespons
         filename=logo_name,
         as_attachment=True,
     )
+
+
+class OcrTemplateViewSet(BulkPermissionMixin, PassUserMixin, ModelViewSet[OcrTemplate]):
+    """CRUD for OCR templates with zone definitions."""
+
+    model = OcrTemplate
+
+    queryset = (
+        OcrTemplate.objects.select_related("owner")
+        .prefetch_related(
+            "zones",
+            "zones__custom_field",
+        )
+        .order_by("name")
+    )
+    serializer_class = OcrTemplateSerializer
+    pagination_class = StandardPagination
+    permission_classes = (IsAuthenticated, PaperlessObjectPermissions)
+    filter_backends = (
+        OrderingFilter,
+        PermittedObjectsFilter,
+    )
+    ordering_fields = ("name",)
+
+    @staticmethod
+    def _resolve_file_document(document: Document, request: Request) -> Document:
+        """The version whose file zone OCR reads for this request."""
+        resolution = resolve_effective_document(document, request)
+        if resolution.error == VersionResolutionError.INVALID:
+            raise NotFound("Invalid version parameter")
+        if resolution.document is None:
+            raise Http404
+        resolved = resolution.document
+        if resolved.get_deferred_fields():
+            return Document.objects.get(pk=resolved.pk)
+        return resolved
+
+    def get_permissions(self) -> Sequence[Any]:
+        if self.action in {"document_page_image", "test_zone"}:
+            # Read-only previews: viewing templates is enough, even for the POST.
+            return [
+                IsAuthenticated(),
+                ViewOcrTemplatesPermissions(),
+                ViewDocumentsPermissions(),
+            ]
+        return super().get_permissions()
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="doc_id",
+                type=OpenApiTypes.INT,
+                location=OpenApiParameter.PATH,
+            ),
+            OpenApiParameter(
+                name="page",
+                type={"type": "integer", "minimum": 1},
+                location=OpenApiParameter.PATH,
+                description="1-based page number",
+            ),
+        ],
+        responses={(200, "image/jpeg"): OpenApiTypes.BINARY},
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path=r"document-page-image/(?P<doc_id>[0-9]+)/(?P<page>[0-9]+)",
+    )
+    def document_page_image(
+        self,
+        request: Request,
+        doc_id: str,
+        page: str,
+    ) -> HttpResponse:
+        """
+        Render a page for the template editor's zone overlay. The page in the URL is
+        1-based, like a zone's page.
+        """
+        from documents.zone_ocr import resolve_zone_source
+
+        document: Document = get_object_or_404(
+            Document.objects.select_related("root_document__owner"),
+            pk=doc_id,
+        )
+
+        if not has_perms_owner_aware(request.user, "view_document", document):
+            return HttpResponseForbidden("Insufficient permissions")
+
+        file_doc = self._resolve_file_document(document, request)
+
+        page_number = int(page)
+        if page_number < 1:
+            raise Http404("Page numbers start at 1")
+
+        if file_doc.page_count and page_number > file_doc.page_count:
+            raise Http404(
+                f"Page {page_number} out of range (document has {file_doc.page_count} pages)",
+            )
+
+        source = resolve_zone_source(file_doc)
+        if source is None:
+            raise Http404("Document file not found")
+        doc_path = source.path
+
+        if source.is_image:
+            return HttpResponse(
+                doc_path.read_bytes(),
+                content_type=file_doc.mime_type,
+            )
+
+        settings.SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=settings.SCRATCH_DIR) as tmp_dir:
+            try:
+                rendered = rasterize_pdf_page(
+                    doc_path,
+                    Path(tmp_dir) / "page",
+                    dpi=150,
+                    image_format=PageImageFormat.JPEG,
+                    page=page_number,
+                    timeout=30,
+                )
+            except ParseError as error:
+                logger.warning(
+                    "Failed to render page %s of document %s: %s",
+                    page_number,
+                    file_doc.pk,
+                    error,
+                )
+                raise Http404("Failed to render page") from error
+
+            if not rendered.is_file():
+                raise Http404("No rendered page found")
+
+            content = rendered.read_bytes()
+
+        return HttpResponse(content, content_type="image/jpeg")
+
+    @extend_schema(
+        request=OcrTemplateTestSerializer,
+        responses={
+            (200, "application/json"): OcrTemplateTestResultSerializer,
+            (404, "application/json"): OcrErrorSerializer,
+        },
+    )
+    @action(detail=False, methods=["post"], url_path="test-zone")
+    def test_zone(self, request: Request) -> HttpResponse:
+        """Extract an ad-hoc zone without changing the document."""
+        from documents.zone_ocr import extract_zone_preview
+        from documents.zone_ocr import resolve_zone_source
+
+        serializer = OcrTemplateTestSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+        document: Document = serializer.validated_data["document"]
+
+        file_doc = self._resolve_file_document(document, request)
+
+        source = resolve_zone_source(file_doc)
+        if source is None:
+            return Response(
+                {"error": "Document file not found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        zone = OcrTemplateZone(**serializer.validated_data["zone"])
+
+        result = extract_zone_preview(
+            source.path,
+            zone,
+            zone.zone_source_width or 0,
+            zone.zone_source_height or 0,
+            file_doc.page_count,
+            is_image=source.is_image,
+        )
+
+        regex_match = None
+        if zone.validation_regex and result.value is not None:
+            regex_match = (
+                safe_regex_fullmatch(zone.validation_regex, result.value) is not None
+            )
+
+        return Response(
+            {
+                "raw_text": result.raw_text,
+                "value": result.value,
+                "regex": zone.validation_regex,
+                "regex_match": regex_match,
+            },
+        )

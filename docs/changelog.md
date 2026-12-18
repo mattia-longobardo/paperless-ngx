@@ -1,5 +1,388 @@
 # Changelog
 
+## paperless-ngx 3.6.1
+
+### Bug Fixes
+
+- Fix: create a missing search index directory on disk and flag it in the status [@stumpylog](https://github.com/stumpylog) ([#15061](https://github.com/paperless-ngx/paperless-ngx/pull/15061))
+- Fix: remove NUL characters from parsed text so documents with them can be stored [@stumpylog](https://github.com/stumpylog) ([#15056](https://github.com/paperless-ngx/paperless-ngx/pull/15056))
+- Fix: accept an app logo too large to hold in memory instead of failing with a server error [@stumpylog](https://github.com/stumpylog) ([#14953](https://github.com/paperless-ngx/paperless-ngx/pull/14953))
+- Fix: correctly request full permissions for ocr templates [@shamoon](https://github.com/shamoon) ([#15028](https://github.com/paperless-ngx/paperless-ngx/pull/15028))
+- Fix: Reject a bulk selection with invalid filters instead of selecting everything [@stumpylog](https://github.com/stumpylog) ([#14955](https://github.com/paperless-ngx/paperless-ngx/pull/14955))
+- Fix: recheck document permissions on bundle rebuild [@shamoon](https://github.com/shamoon) ([#15013](https://github.com/paperless-ngx/paperless-ngx/pull/15013))
+
+### Documentation
+
+- Documentation: remove liblept\* package from bare metal instructions [@shamoon](https://github.com/shamoon) ([#15014](https://github.com/paperless-ngx/paperless-ngx/pull/15014))
+
+### Dependencies
+
+- Chore: bump django and filelock for security fixes [@stumpylog](https://github.com/stumpylog) ([#15060](https://github.com/paperless-ngx/paperless-ngx/pull/15060))
+
+### All App Changes
+
+<details>
+<summary>9 changes</summary>
+
+- Chore: update some npm packages [@shamoon](https://github.com/shamoon) ([#15062](https://github.com/paperless-ngx/paperless-ngx/pull/15062))
+- Performance: Update zone OCR to reduce timeouts during rendering [@stumpylog](https://github.com/stumpylog) ([#15055](https://github.com/paperless-ngx/paperless-ngx/pull/15055))
+- Fix: create a missing search index directory on disk and flag it in the status [@stumpylog](https://github.com/stumpylog) ([#15061](https://github.com/paperless-ngx/paperless-ngx/pull/15061))
+- Chore: bump django and filelock for security fixes [@stumpylog](https://github.com/stumpylog) ([#15060](https://github.com/paperless-ngx/paperless-ngx/pull/15060))
+- Fix: remove NUL characters from parsed text so documents with them can be stored [@stumpylog](https://github.com/stumpylog) ([#15056](https://github.com/paperless-ngx/paperless-ngx/pull/15056))
+- Fix: accept an app logo too large to hold in memory instead of failing with a server error [@stumpylog](https://github.com/stumpylog) ([#14953](https://github.com/paperless-ngx/paperless-ngx/pull/14953))
+- Fix: correctly request full permissions for ocr templates [@shamoon](https://github.com/shamoon) ([#15028](https://github.com/paperless-ngx/paperless-ngx/pull/15028))
+- Fix: Reject a bulk selection with invalid filters instead of selecting everything [@stumpylog](https://github.com/stumpylog) ([#14955](https://github.com/paperless-ngx/paperless-ngx/pull/14955))
+- Fix: recheck document permissions on bundle rebuild [@shamoon](https://github.com/shamoon) ([#15013](https://github.com/paperless-ngx/paperless-ngx/pull/15013))
+
+</details>
+
+## paperless-ngx 3.6.0
+
+### Features / Enhancements
+
+- Feature: Croatian translation [@ivanzeljko](https://github.com/ivanzeljko) ([#14963](https://github.com/paperless-ngx/paperless-ngx/pull/14963))
+- Enhancement: updated private tags UX [@shamoon](https://github.com/shamoon) ([#14870](https://github.com/paperless-ngx/paperless-ngx/pull/14870))
+- Feature: add PAPERLESS\_COOKIE\_SECURE to mark session, CSRF and language cookies Secure [@stumpylog](https://github.com/stumpylog) ([#14886](https://github.com/paperless-ngx/paperless-ngx/pull/14886))
+- Feature: OCR Templates [@shamoon](https://github.com/shamoon) ([#14507](https://github.com/paperless-ngx/paperless-ngx/pull/14507))
+- Enhancement: Answer chat questions from all retrieved chunks in one call [@stumpylog](https://github.com/stumpylog) ([#14851](https://github.com/paperless-ngx/paperless-ngx/pull/14851))
+- Enhancement: nested tag 'split' display [@shamoon](https://github.com/shamoon) ([#14843](https://github.com/paperless-ngx/paperless-ngx/pull/14843))
+- Feature: What's new (in-app release notes) [@shamoon](https://github.com/shamoon) ([#14835](https://github.com/paperless-ngx/paperless-ngx/pull/14835))
+
+### Bug Fixes
+
+- Fix: check the document's effective content for ai suggestions [@woernsn](https://github.com/woernsn) ([#15008](https://github.com/paperless-ngx/paperless-ngx/pull/15008))
+- Fix: prevent inbox tag js error [@shamoon](https://github.com/shamoon) ([#15002](https://github.com/paperless-ngx/paperless-ngx/pull/15002))
+- Fix: only load text preview for text docs, improve viewer error handling [@shamoon](https://github.com/shamoon) ([#14997](https://github.com/paperless-ngx/paperless-ngx/pull/14997))
+- Fix: Handle consume folder filename reuse [@stumpylog](https://github.com/stumpylog) ([#14991](https://github.com/paperless-ngx/paperless-ngx/pull/14991))
+- Fix: correct EMAIL\_PARSE\_DEFAULT\_LAYOUT setting fallback [@shamoon](https://github.com/shamoon) ([#14982](https://github.com/paperless-ngx/paperless-ngx/pull/14982))
+- Fix: place confirm button popover on body [@shamoon](https://github.com/shamoon) ([#14987](https://github.com/paperless-ngx/paperless-ngx/pull/14987))
+- Fix: disable suggest button before document loaded [@shamoon](https://github.com/shamoon) ([#14981](https://github.com/paperless-ngx/paperless-ngx/pull/14981))
+- Fix: remove some code hints as docstrings from api schema [@shamoon](https://github.com/shamoon) ([#14974](https://github.com/paperless-ngx/paperless-ngx/pull/14974))
+- Fix: allow blank mail rule action\_parameter in the API [@stumpylog](https://github.com/stumpylog) ([#14966](https://github.com/paperless-ngx/paperless-ngx/pull/14966))
+- Fix: Don't let database locks and file system locks deadlock [@stumpylog](https://github.com/stumpylog) ([#14765](https://github.com/paperless-ngx/paperless-ngx/pull/14765))
+- Fix: sign cache entries so values planted in Redis are never unpickled [@stumpylog](https://github.com/stumpylog) ([#14950](https://github.com/paperless-ngx/paperless-ngx/pull/14950))
+- Fix: correct default user deletion handler key [@shamoon](https://github.com/shamoon) ([#14942](https://github.com/paperless-ngx/paperless-ngx/pull/14942))
+- Fix: return a JSON 404 for unmatched API URLs and non-numeric document IDs [@stumpylog](https://github.com/stumpylog) ([#14917](https://github.com/paperless-ngx/paperless-ngx/pull/14917))
+- Fix: Return a 400 for a TOTP activation missing its secret or code [@stumpylog](https://github.com/stumpylog) ([#14920](https://github.com/paperless-ngx/paperless-ngx/pull/14920))
+- Fix: ensure tika metadata is string [@shamoon](https://github.com/shamoon) ([#14925](https://github.com/paperless-ngx/paperless-ngx/pull/14925))
+- Fix: queue one consumption chord per mail so it produces a single ProcessedMail row [@stumpylog](https://github.com/stumpylog) ([#14915](https://github.com/paperless-ngx/paperless-ngx/pull/14915))
+- Fix: close the temp file descriptor when saving mail as eml [@stumpylog](https://github.com/stumpylog) ([#14893](https://github.com/paperless-ngx/paperless-ngx/pull/14893))
+- Fix: cap autocomplete limit so a huge value cannot abort the process [@stumpylog](https://github.com/stumpylog) ([#14905](https://github.com/paperless-ngx/paperless-ngx/pull/14905))
+- Fix: stream uploads to the scratch directory instead of reading them into memory [@stumpylog](https://github.com/stumpylog) ([#14895](https://github.com/paperless-ngx/paperless-ngx/pull/14895))
+- Fix: correct OCR to dateparser language map entries [@stumpylog](https://github.com/stumpylog) ([#14894](https://github.com/paperless-ngx/paperless-ngx/pull/14894))
+- Fix: use a temporary directory for share link bundle zips [@stumpylog](https://github.com/stumpylog) ([#14892](https://github.com/paperless-ngx/paperless-ngx/pull/14892))
+- Fix: close the PDF after reading its XMP metadata [@stumpylog](https://github.com/stumpylog) ([#14891](https://github.com/paperless-ngx/paperless-ngx/pull/14891))
+- Fix: close the output PDF even if building it fails [@stumpylog](https://github.com/stumpylog) ([#14887](https://github.com/paperless-ngx/paperless-ngx/pull/14887))
+- Fix: close the uploaded logo image with a context manager when sanitizing [@stumpylog](https://github.com/stumpylog) ([#14888](https://github.com/paperless-ngx/paperless-ngx/pull/14888))
+- Fix: detect Redis socket URLs by scheme instead of substring [@stumpylog](https://github.com/stumpylog) ([#14885](https://github.com/paperless-ngx/paperless-ngx/pull/14885))
+- Fix: make URI validator error messages translatable [@stumpylog](https://github.com/stumpylog) ([#14883](https://github.com/paperless-ngx/paperless-ngx/pull/14883))
+- Fix: flag recreated search index for reindex on next startup [@stumpylog](https://github.com/stumpylog) ([#14877](https://github.com/paperless-ngx/paperless-ngx/pull/14877))
+- Fix: clarify corrupted search index log tells user to run reindex [@stumpylog](https://github.com/stumpylog) ([#14876](https://github.com/paperless-ngx/paperless-ngx/pull/14876))
+- Fix/change: only split password list on new lines [@shamoon](https://github.com/shamoon) ([#14869](https://github.com/paperless-ngx/paperless-ngx/pull/14869))
+- Fix/tweak: correct token throttling behind trusted proxies [@shamoon](https://github.com/shamoon) ([#14862](https://github.com/paperless-ngx/paperless-ngx/pull/14862))
+- Fix: Stream AI chat natively async so a disconnect cancels the LLM request [@stumpylog](https://github.com/stumpylog) ([#14850](https://github.com/paperless-ngx/paperless-ngx/pull/14850))
+- Fix: fix password removal for non-ASCII passwords on older PDFs [@shamoon](https://github.com/shamoon) ([#14856](https://github.com/paperless-ngx/paperless-ngx/pull/14856))
+- Fix/tweak: include other loopbacks in default ALLOWED\_HOSTS [@shamoon](https://github.com/shamoon) ([#14846](https://github.com/paperless-ngx/paperless-ngx/pull/14846))
+- Fix: Add socket timeout options for broker and celery during status API [@stumpylog](https://github.com/stumpylog) ([#14824](https://github.com/paperless-ngx/paperless-ngx/pull/14824))
+- Fix/tweak: update form inputs while typing [@shamoon](https://github.com/shamoon) ([#14821](https://github.com/paperless-ngx/paperless-ngx/pull/14821))
+
+### Maintenance
+
+- Feature: Croatian translation [@ivanzeljko](https://github.com/ivanzeljko) ([#14963](https://github.com/paperless-ngx/paperless-ngx/pull/14963))
+- Chore: isolated tika/gotenberg networks in compose [@shamoon](https://github.com/shamoon) ([#14951](https://github.com/paperless-ngx/paperless-ngx/pull/14951))
+- Chore(deps): Bump the actions group with 3 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14959](https://github.com/paperless-ngx/paperless-ngx/pull/14959))
+- Chore(deps): Bump the actions group across 1 directory with 10 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14931](https://github.com/paperless-ngx/paperless-ngx/pull/14931))
+
+### Dependencies
+
+<details>
+<summary>23 changes</summary>
+
+- Chore(deps): Update tantivy to 0.27 and rebuild the search index [@stumpylog](https://github.com/stumpylog) ([#14989](https://github.com/paperless-ngx/paperless-ngx/pull/14989))
+- Chore: Update Python dependency constraints [@stumpylog](https://github.com/stumpylog) ([#14988](https://github.com/paperless-ngx/paperless-ngx/pull/14988))
+- Chore(deps): Update Python dependencies by hand [@stumpylog](https://github.com/stumpylog) ([#14978](https://github.com/paperless-ngx/paperless-ngx/pull/14978))
+- Chore(deps): Bump the actions group with 3 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14959](https://github.com/paperless-ngx/paperless-ngx/pull/14959))
+- Chore(deps-dev): Bump @types/node from 26.6.6 to 26.6.7 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14957](https://github.com/paperless-ngx/paperless-ngx/pull/14957))
+- Chore(deps): Bump marked from 18.2.1 to 18.3.0 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14956](https://github.com/paperless-ngx/paperless-ngx/pull/14956))
+- docker(deps): Bump astral-sh/uv from 0.13.7-python3.14-trixie-slim to 0.13.10-python3.14-trixie-slim @[dependabot[bot]](https://github.com/apps/dependabot) ([#14929](https://github.com/paperless-ngx/paperless-ngx/pull/14929))
+- Chore(deps): Bump the pre-commit-dependencies group with 3 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14930](https://github.com/paperless-ngx/paperless-ngx/pull/14930))
+- Chore(deps): Bump the actions group across 1 directory with 10 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14931](https://github.com/paperless-ngx/paperless-ngx/pull/14931))
+- docker-compose(deps): Bump nginx from 1.31.7-alpine to 1.31.9-alpine in /docker/compose @[dependabot[bot]](https://github.com/apps/dependabot) ([#14928](https://github.com/paperless-ngx/paperless-ngx/pull/14928))
+- Chore(deps-dev): Bump @playwright/test from 1.64.1 to 1.65.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14938](https://github.com/paperless-ngx/paperless-ngx/pull/14938))
+- Chore(deps): Bump the frontend-angular-dependencies group across 1 directory with 19 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14932](https://github.com/paperless-ngx/paperless-ngx/pull/14932))
+- Chore(deps-dev): Bump the frontend-eslint-dependencies group across 1 directory with 4 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14933](https://github.com/paperless-ngx/paperless-ngx/pull/14933))
+- Chore(deps-dev): Bump prettier from 3.9.10 to 3.10.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14937](https://github.com/paperless-ngx/paperless-ngx/pull/14937))
+- Chore(deps): Bump tslib from 2.8.1 to 2.9.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14934](https://github.com/paperless-ngx/paperless-ngx/pull/14934))
+- Chore(deps): Bump pdfjs-dist from 6.4.299 to 6.5.438 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14936](https://github.com/paperless-ngx/paperless-ngx/pull/14936))
+- Chore(deps): Bump marked from 18.1.1 to 18.2.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14940](https://github.com/paperless-ngx/paperless-ngx/pull/14940))
+- Chore(deps-dev): Bump @types/node from 26.6.5 to 26.6.6 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14939](https://github.com/paperless-ngx/paperless-ngx/pull/14939))
+- Chore(deps): Bump bootstrap from 5.3.8 to 5.3.9 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14935](https://github.com/paperless-ngx/paperless-ngx/pull/14935))
+- Chore(deps): bump packages with open security advisories [@stumpylog](https://github.com/stumpylog) ([#14810](https://github.com/paperless-ngx/paperless-ngx/pull/14810))
+- Chore: Bumps nltk to 3.10.4 to clear its 14 Dependabot alerts [@stumpylog](https://github.com/stumpylog) ([#14811](https://github.com/paperless-ngx/paperless-ngx/pull/14811))
+- Chore: Bumps psycopg-c to 3.3.8 [@stumpylog](https://github.com/stumpylog) ([#14764](https://github.com/paperless-ngx/paperless-ngx/pull/14764))
+- Chore: Bumps jbig2enc to 0.32 [@stumpylog](https://github.com/stumpylog) ([#14758](https://github.com/paperless-ngx/paperless-ngx/pull/14758))
+
+</details>
+
+### All App Changes
+
+<details>
+<summary>68 changes</summary>
+
+- Fix: check the document's effective content for ai suggestions [@woernsn](https://github.com/woernsn) ([#15008](https://github.com/paperless-ngx/paperless-ngx/pull/15008))
+- Performance: dont store doc content in browser storage unless changed [@shamoon](https://github.com/shamoon) ([#15005](https://github.com/paperless-ngx/paperless-ngx/pull/15005))
+- Fix: prevent inbox tag js error [@shamoon](https://github.com/shamoon) ([#15002](https://github.com/paperless-ngx/paperless-ngx/pull/15002))
+- Fix: only load text preview for text docs, improve viewer error handling [@shamoon](https://github.com/shamoon) ([#14997](https://github.com/paperless-ngx/paperless-ngx/pull/14997))
+- Fix: Handle consume folder filename reuse [@stumpylog](https://github.com/stumpylog) ([#14991](https://github.com/paperless-ngx/paperless-ngx/pull/14991))
+- Chore(deps): Update tantivy to 0.27 and rebuild the search index [@stumpylog](https://github.com/stumpylog) ([#14989](https://github.com/paperless-ngx/paperless-ngx/pull/14989))
+- Chore: Update Python dependency constraints [@stumpylog](https://github.com/stumpylog) ([#14988](https://github.com/paperless-ngx/paperless-ngx/pull/14988))
+- Fix: correct EMAIL\_PARSE\_DEFAULT\_LAYOUT setting fallback [@shamoon](https://github.com/shamoon) ([#14982](https://github.com/paperless-ngx/paperless-ngx/pull/14982))
+- Fix: place confirm button popover on body [@shamoon](https://github.com/shamoon) ([#14987](https://github.com/paperless-ngx/paperless-ngx/pull/14987))
+- Fix: disable suggest button before document loaded [@shamoon](https://github.com/shamoon) ([#14981](https://github.com/paperless-ngx/paperless-ngx/pull/14981))
+- Chore(deps): Update Python dependencies by hand [@stumpylog](https://github.com/stumpylog) ([#14978](https://github.com/paperless-ngx/paperless-ngx/pull/14978))
+- Fix: remove some code hints as docstrings from api schema [@shamoon](https://github.com/shamoon) ([#14974](https://github.com/paperless-ngx/paperless-ngx/pull/14974))
+- Fix: allow blank mail rule action\_parameter in the API [@stumpylog](https://github.com/stumpylog) ([#14966](https://github.com/paperless-ngx/paperless-ngx/pull/14966))
+- Feature: Croatian translation [@ivanzeljko](https://github.com/ivanzeljko) ([#14963](https://github.com/paperless-ngx/paperless-ngx/pull/14963))
+- Fix: Don't let database locks and file system locks deadlock [@stumpylog](https://github.com/stumpylog) ([#14765](https://github.com/paperless-ngx/paperless-ngx/pull/14765))
+- Chore(deps-dev): Bump @types/node from 26.6.6 to 26.6.7 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14957](https://github.com/paperless-ngx/paperless-ngx/pull/14957))
+- Chore(deps): Bump marked from 18.2.1 to 18.3.0 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14956](https://github.com/paperless-ngx/paperless-ngx/pull/14956))
+- Fix: sign cache entries so values planted in Redis are never unpickled [@stumpylog](https://github.com/stumpylog) ([#14950](https://github.com/paperless-ngx/paperless-ngx/pull/14950))
+- Chore(deps-dev): Bump @playwright/test from 1.64.1 to 1.65.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14938](https://github.com/paperless-ngx/paperless-ngx/pull/14938))
+- Chore(deps): Bump the frontend-angular-dependencies group across 1 directory with 19 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14932](https://github.com/paperless-ngx/paperless-ngx/pull/14932))
+- Chore(deps-dev): Bump the frontend-eslint-dependencies group across 1 directory with 4 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14933](https://github.com/paperless-ngx/paperless-ngx/pull/14933))
+- Chore(deps-dev): Bump prettier from 3.9.10 to 3.10.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14937](https://github.com/paperless-ngx/paperless-ngx/pull/14937))
+- Chore(deps): Bump tslib from 2.8.1 to 2.9.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14934](https://github.com/paperless-ngx/paperless-ngx/pull/14934))
+- Chore(deps): Bump pdfjs-dist from 6.4.299 to 6.5.438 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14936](https://github.com/paperless-ngx/paperless-ngx/pull/14936))
+- Chore(deps): Bump marked from 18.1.1 to 18.2.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14940](https://github.com/paperless-ngx/paperless-ngx/pull/14940))
+- Chore(deps-dev): Bump @types/node from 26.6.5 to 26.6.6 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14939](https://github.com/paperless-ngx/paperless-ngx/pull/14939))
+- Chore(deps): Bump bootstrap from 5.3.8 to 5.3.9 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14935](https://github.com/paperless-ngx/paperless-ngx/pull/14935))
+- Fix: correct default user deletion handler key [@shamoon](https://github.com/shamoon) ([#14942](https://github.com/paperless-ngx/paperless-ngx/pull/14942))
+- Fix: return a JSON 404 for unmatched API URLs and non-numeric document IDs [@stumpylog](https://github.com/stumpylog) ([#14917](https://github.com/paperless-ngx/paperless-ngx/pull/14917))
+- Fix: Return a 400 for a TOTP activation missing its secret or code [@stumpylog](https://github.com/stumpylog) ([#14920](https://github.com/paperless-ngx/paperless-ngx/pull/14920))
+- Fix: ensure tika metadata is string [@shamoon](https://github.com/shamoon) ([#14925](https://github.com/paperless-ngx/paperless-ngx/pull/14925))
+- Chore: document missing parameters and response shapes in the OpenAPI schema [@stumpylog](https://github.com/stumpylog) ([#14916](https://github.com/paperless-ngx/paperless-ngx/pull/14916))
+- Fix: queue one consumption chord per mail so it produces a single ProcessedMail row [@stumpylog](https://github.com/stumpylog) ([#14915](https://github.com/paperless-ngx/paperless-ngx/pull/14915))
+- Fix: close the temp file descriptor when saving mail as eml [@stumpylog](https://github.com/stumpylog) ([#14893](https://github.com/paperless-ngx/paperless-ngx/pull/14893))
+- Fix: cap autocomplete limit so a huge value cannot abort the process [@stumpylog](https://github.com/stumpylog) ([#14905](https://github.com/paperless-ngx/paperless-ngx/pull/14905))
+- Fix: stream uploads to the scratch directory instead of reading them into memory [@stumpylog](https://github.com/stumpylog) ([#14895](https://github.com/paperless-ngx/paperless-ngx/pull/14895))
+- Chore: share HMAC-signed pickle handling between classifier and celery [@stumpylog](https://github.com/stumpylog) ([#14896](https://github.com/paperless-ngx/paperless-ngx/pull/14896))
+- Fix: correct OCR to dateparser language map entries [@stumpylog](https://github.com/stumpylog) ([#14894](https://github.com/paperless-ngx/paperless-ngx/pull/14894))
+- Fix: use a temporary directory for share link bundle zips [@stumpylog](https://github.com/stumpylog) ([#14892](https://github.com/paperless-ngx/paperless-ngx/pull/14892))
+- Fix: close the PDF after reading its XMP metadata [@stumpylog](https://github.com/stumpylog) ([#14891](https://github.com/paperless-ngx/paperless-ngx/pull/14891))
+- Chore: declare directly imported dependencies that were only transitive [@stumpylog](https://github.com/stumpylog) ([#14897](https://github.com/paperless-ngx/paperless-ngx/pull/14897))
+- Enhancement: updated private tags UX [@shamoon](https://github.com/shamoon) ([#14870](https://github.com/paperless-ngx/paperless-ngx/pull/14870))
+- Chore: compare export JSON files in chunks instead of reading them into memory [@stumpylog](https://github.com/stumpylog) ([#14884](https://github.com/paperless-ngx/paperless-ngx/pull/14884))
+- Feature: add PAPERLESS\_COOKIE\_SECURE to mark session, CSRF and language cookies Secure [@stumpylog](https://github.com/stumpylog) ([#14886](https://github.com/paperless-ngx/paperless-ngx/pull/14886))
+- Fix: close the output PDF even if building it fails [@stumpylog](https://github.com/stumpylog) ([#14887](https://github.com/paperless-ngx/paperless-ngx/pull/14887))
+- Fix: close the uploaded logo image with a context manager when sanitizing [@stumpylog](https://github.com/stumpylog) ([#14888](https://github.com/paperless-ngx/paperless-ngx/pull/14888))
+- Fix: detect Redis socket URLs by scheme instead of substring [@stumpylog](https://github.com/stumpylog) ([#14885](https://github.com/paperless-ngx/paperless-ngx/pull/14885))
+- Fix: make URI validator error messages translatable [@stumpylog](https://github.com/stumpylog) ([#14883](https://github.com/paperless-ngx/paperless-ngx/pull/14883))
+- Chore: align ruff version between uv and pre-commit [@stumpylog](https://github.com/stumpylog) ([#14881](https://github.com/paperless-ngx/paperless-ngx/pull/14881))
+- Chore: copy PDFs on disk instead of reading them into memory [@stumpylog](https://github.com/stumpylog) ([#14882](https://github.com/paperless-ngx/paperless-ngx/pull/14882))
+- Feature: OCR Templates [@shamoon](https://github.com/shamoon) ([#14507](https://github.com/paperless-ngx/paperless-ngx/pull/14507))
+- Fix: flag recreated search index for reindex on next startup [@stumpylog](https://github.com/stumpylog) ([#14877](https://github.com/paperless-ngx/paperless-ngx/pull/14877))
+- Fix: clarify corrupted search index log tells user to run reindex [@stumpylog](https://github.com/stumpylog) ([#14876](https://github.com/paperless-ngx/paperless-ngx/pull/14876))
+- Fix/change: only split password list on new lines [@shamoon](https://github.com/shamoon) ([#14869](https://github.com/paperless-ngx/paperless-ngx/pull/14869))
+- Fix/tweak: correct token throttling behind trusted proxies [@shamoon](https://github.com/shamoon) ([#14862](https://github.com/paperless-ngx/paperless-ngx/pull/14862))
+- Chorehancement: Use a patched build of sqlite-vec [@stumpylog](https://github.com/stumpylog) ([#14838](https://github.com/paperless-ngx/paperless-ngx/pull/14838))
+- Enhancement: Answer chat questions from all retrieved chunks in one call [@stumpylog](https://github.com/stumpylog) ([#14851](https://github.com/paperless-ngx/paperless-ngx/pull/14851))
+- Fix: Stream AI chat natively async so a disconnect cancels the LLM request [@stumpylog](https://github.com/stumpylog) ([#14850](https://github.com/paperless-ngx/paperless-ngx/pull/14850))
+- Chore: Remove dead code [@stumpylog](https://github.com/stumpylog) ([#14817](https://github.com/paperless-ngx/paperless-ngx/pull/14817))
+- Fix: fix password removal for non-ASCII passwords on older PDFs [@shamoon](https://github.com/shamoon) ([#14856](https://github.com/paperless-ngx/paperless-ngx/pull/14856))
+- Chore(deps): bump packages with open security advisories [@stumpylog](https://github.com/stumpylog) ([#14810](https://github.com/paperless-ngx/paperless-ngx/pull/14810))
+- Chore: Bumps nltk to 3.10.4 to clear its 14 Dependabot alerts [@stumpylog](https://github.com/stumpylog) ([#14811](https://github.com/paperless-ngx/paperless-ngx/pull/14811))
+- Chore: Bumps psycopg-c to 3.3.8 [@stumpylog](https://github.com/stumpylog) ([#14764](https://github.com/paperless-ngx/paperless-ngx/pull/14764))
+- Fix/tweak: include other loopbacks in default ALLOWED\_HOSTS [@shamoon](https://github.com/shamoon) ([#14846](https://github.com/paperless-ngx/paperless-ngx/pull/14846))
+- Enhancement: nested tag 'split' display [@shamoon](https://github.com/shamoon) ([#14843](https://github.com/paperless-ngx/paperless-ngx/pull/14843))
+- Feature: What's new (in-app release notes) [@shamoon](https://github.com/shamoon) ([#14835](https://github.com/paperless-ngx/paperless-ngx/pull/14835))
+- Fix: Add socket timeout options for broker and celery during status API [@stumpylog](https://github.com/stumpylog) ([#14824](https://github.com/paperless-ngx/paperless-ngx/pull/14824))
+- Fix/tweak: update form inputs while typing [@shamoon](https://github.com/shamoon) ([#14821](https://github.com/paperless-ngx/paperless-ngx/pull/14821))
+
+</details>
+
+## paperless-ngx 3.5.1
+
+### Changes
+
+- Tweak: adjust chat timing for streaming [@shamoon](https://github.com/shamoon) ([#14805](https://github.com/paperless-ngx/paperless-ngx/pull/14805))
+
+### Bug Fixes
+
+- Fix: dont use set\_actor if audit log disabled in tasks [@shamoon](https://github.com/shamoon) ([#14808](https://github.com/paperless-ngx/paperless-ngx/pull/14808))
+- Fix: stream AI chat answers under ASGI [@stumpylog](https://github.com/stumpylog) ([#14803](https://github.com/paperless-ngx/paperless-ngx/pull/14803))
+- Tweak/fix: retain bulk edit selection after queuing operation [@shamoon](https://github.com/shamoon) ([#14797](https://github.com/paperless-ngx/paperless-ngx/pull/14797))
+
+### All App Changes
+
+<details>
+<summary>4 changes</summary>
+
+- Fix: dont use set\_actor if audit log disabled in tasks [@shamoon](https://github.com/shamoon) ([#14808](https://github.com/paperless-ngx/paperless-ngx/pull/14808))
+- Tweak: adjust chat timing for streaming [@shamoon](https://github.com/shamoon) ([#14805](https://github.com/paperless-ngx/paperless-ngx/pull/14805))
+- Fix: stream AI chat answers under ASGI [@stumpylog](https://github.com/stumpylog) ([#14803](https://github.com/paperless-ngx/paperless-ngx/pull/14803))
+- Tweak/fix: retain bulk edit selection after queuing operation [@shamoon](https://github.com/shamoon) ([#14797](https://github.com/paperless-ngx/paperless-ngx/pull/14797))
+
+</details>
+
+## paperless-ngx 3.5.0
+
+### Features / Enhancements
+
+- Chorehancement: move all bulk operations to async hand-off [@shamoon](https://github.com/shamoon) ([#14773](https://github.com/paperless-ngx/paperless-ngx/pull/14773))
+- Enhancement: render document notes as markdown [@zwif](https://github.com/zwif) ([#14626](https://github.com/paperless-ngx/paperless-ngx/pull/14626))
+- Feature: manual workflow trigger [@shamoon](https://github.com/shamoon) ([#14704](https://github.com/paperless-ngx/paperless-ngx/pull/14704))
+- Enhancement: make bulk metadata operations run async [@shamoon](https://github.com/shamoon) ([#14711](https://github.com/paperless-ngx/paperless-ngx/pull/14711))
+- Fixhancement: add automatic clearing of sessions [@shamoon](https://github.com/shamoon) ([#14722](https://github.com/paperless-ngx/paperless-ngx/pull/14722))
+- Tweak: chat reference tweaks [@shamoon](https://github.com/shamoon) ([#14723](https://github.com/paperless-ngx/paperless-ngx/pull/14723))
+- Fixhancement: rework saved view widget queue processing to expected [@shamoon](https://github.com/shamoon) ([#14699](https://github.com/paperless-ngx/paperless-ngx/pull/14699))
+
+### Bug Fixes
+
+- Fix: use a constant password mask and consolidate the no-change check [@stumpylog](https://github.com/stumpylog) ([#14784](https://github.com/paperless-ngx/paperless-ngx/pull/14784))
+- Fix: use a PostgreSQL-compatible regex for scheduled workflow filename filters [@stumpylog](https://github.com/stumpylog) ([#14783](https://github.com/paperless-ngx/paperless-ngx/pull/14783))
+- Fix: get users for saved view create dialog [@shamoon](https://github.com/shamoon) ([#14769](https://github.com/paperless-ngx/paperless-ngx/pull/14769))
+- Fix: Allow AI chat filters over more than 32700 documents [@stumpylog](https://github.com/stumpylog) ([#14754](https://github.com/paperless-ngx/paperless-ngx/pull/14754))
+- Fix: Enforce CRLF when writing an email message to the file [@stumpylog](https://github.com/stumpylog) ([#14745](https://github.com/paperless-ngx/paperless-ngx/pull/14745))
+- Fix: restore image without archive version thumbnail generation [@shamoon](https://github.com/shamoon) ([#14741](https://github.com/paperless-ngx/paperless-ngx/pull/14741))
+- Fix: Blacklist certain OCR user arguments that paperless itself uses [@stumpylog](https://github.com/stumpylog) ([#14734](https://github.com/paperless-ngx/paperless-ngx/pull/14734))
+- Fix: remove redundant ui task text filters [@shamoon](https://github.com/shamoon) ([#14736](https://github.com/paperless-ngx/paperless-ngx/pull/14736))
+- Fix: fix allowed\_hosts default [@shamoon](https://github.com/shamoon) ([#14735](https://github.com/paperless-ngx/paperless-ngx/pull/14735))
+- Fixhancement: add automatic clearing of sessions [@shamoon](https://github.com/shamoon) ([#14722](https://github.com/paperless-ngx/paperless-ngx/pull/14722))
+- Fix: two dropdown-related UI fixes [@shamoon](https://github.com/shamoon) ([#14717](https://github.com/paperless-ngx/paperless-ngx/pull/14717))
+- Fix: use filtered documents for statistics ASN max [@shamoon](https://github.com/shamoon) ([#14710](https://github.com/paperless-ngx/paperless-ngx/pull/14710))
+- Fix: make config view permissions consistent [@shamoon](https://github.com/shamoon) ([#14709](https://github.com/paperless-ngx/paperless-ngx/pull/14709))
+- Fix: release the LLM index read lock before streaming the chat answer [@stumpylog](https://github.com/stumpylog) ([#14674](https://github.com/paperless-ngx/paperless-ngx/pull/14674))
+- Fix: retrieve once per document chat question [@stumpylog](https://github.com/stumpylog) ([#14673](https://github.com/paperless-ngx/paperless-ngx/pull/14673))
+- Fixhancement: rework saved view widget queue processing to expected [@shamoon](https://github.com/shamoon) ([#14699](https://github.com/paperless-ngx/paperless-ngx/pull/14699))
+- Fix: apply PDF/A conversion once for mail archives [@shamoon](https://github.com/shamoon) ([#14698](https://github.com/paperless-ngx/paperless-ngx/pull/14698))
+- Fix default MFA trusted AMR setting [@shamoon](https://github.com/shamoon) ([#14693](https://github.com/paperless-ngx/paperless-ngx/pull/14693))
+- Fix: check descendant tag permissions on delete [@shamoon](https://github.com/shamoon) ([#14687](https://github.com/paperless-ngx/paperless-ngx/pull/14687))
+- Fix: lock rows for first-user signup [@shamoon](https://github.com/shamoon) ([#14688](https://github.com/paperless-ngx/paperless-ngx/pull/14688))
+- Fix: prevent ID badge wrapping under title on mobile [@shamoon](https://github.com/shamoon) ([#14682](https://github.com/paperless-ngx/paperless-ngx/pull/14682))
+
+### Maintenance
+
+- Chore(deps): Bump the actions group across 1 directory with 17 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14691](https://github.com/paperless-ngx/paperless-ngx/pull/14691))
+
+### Dependencies
+
+<details>
+<summary>4 changes</summary>
+
+- Chore(deps): Bump the pre-commit-dependencies group with 4 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14636](https://github.com/paperless-ngx/paperless-ngx/pull/14636))
+- Chore(deps): Bump the actions group across 1 directory with 17 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14691](https://github.com/paperless-ngx/paperless-ngx/pull/14691))
+- docker(deps): bump astral-sh/uv from 0.13.5-python3.14-trixie-slim to 0.13.7-python3.14-trixie-slim @[dependabot[bot]](https://github.com/apps/dependabot) ([#14635](https://github.com/paperless-ngx/paperless-ngx/pull/14635))
+- chore(deps): bump django-allauth to 65.21.1 [@stumpylog](https://github.com/stumpylog) ([#14672](https://github.com/paperless-ngx/paperless-ngx/pull/14672))
+
+</details>
+
+### All App Changes
+
+<details>
+<summary>32 changes</summary>
+
+- Chorehancement: move all bulk operations to async hand-off [@shamoon](https://github.com/shamoon) ([#14773](https://github.com/paperless-ngx/paperless-ngx/pull/14773))
+- Fix: use a constant password mask and consolidate the no-change check [@stumpylog](https://github.com/stumpylog) ([#14784](https://github.com/paperless-ngx/paperless-ngx/pull/14784))
+- Fix: use a PostgreSQL-compatible regex for scheduled workflow filename filters [@stumpylog](https://github.com/stumpylog) ([#14783](https://github.com/paperless-ngx/paperless-ngx/pull/14783))
+- Fix: get users for saved view create dialog [@shamoon](https://github.com/shamoon) ([#14769](https://github.com/paperless-ngx/paperless-ngx/pull/14769))
+- Enhancement: render document notes as markdown [@zwif](https://github.com/zwif) ([#14626](https://github.com/paperless-ngx/paperless-ngx/pull/14626))
+- Feature: manual workflow trigger [@shamoon](https://github.com/shamoon) ([#14704](https://github.com/paperless-ngx/paperless-ngx/pull/14704))
+- Fix: Allow AI chat filters over more than 32700 documents [@stumpylog](https://github.com/stumpylog) ([#14754](https://github.com/paperless-ngx/paperless-ngx/pull/14754))
+- Fix: Enforce CRLF when writing an email message to the file [@stumpylog](https://github.com/stumpylog) ([#14745](https://github.com/paperless-ngx/paperless-ngx/pull/14745))
+- Enhancement: make bulk metadata operations run async [@shamoon](https://github.com/shamoon) ([#14711](https://github.com/paperless-ngx/paperless-ngx/pull/14711))
+- Performance: load a cached Hugging Face embedding model without contacting the Hub [@stumpylog](https://github.com/stumpylog) ([#14728](https://github.com/paperless-ngx/paperless-ngx/pull/14728))
+- Fix: restore image without archive version thumbnail generation [@shamoon](https://github.com/shamoon) ([#14741](https://github.com/paperless-ngx/paperless-ngx/pull/14741))
+- Fix: Blacklist certain OCR user arguments that paperless itself uses [@stumpylog](https://github.com/stumpylog) ([#14734](https://github.com/paperless-ngx/paperless-ngx/pull/14734))
+- Fix: remove redundant ui task text filters [@shamoon](https://github.com/shamoon) ([#14736](https://github.com/paperless-ngx/paperless-ngx/pull/14736))
+- Fix: fix allowed\_hosts default [@shamoon](https://github.com/shamoon) ([#14735](https://github.com/paperless-ngx/paperless-ngx/pull/14735))
+- Fixhancement: add automatic clearing of sessions [@shamoon](https://github.com/shamoon) ([#14722](https://github.com/paperless-ngx/paperless-ngx/pull/14722))
+- Tweak: chat reference tweaks [@shamoon](https://github.com/shamoon) ([#14723](https://github.com/paperless-ngx/paperless-ngx/pull/14723))
+- Fix: two dropdown-related UI fixes [@shamoon](https://github.com/shamoon) ([#14717](https://github.com/paperless-ngx/paperless-ngx/pull/14717))
+- Fix: use filtered documents for statistics ASN max [@shamoon](https://github.com/shamoon) ([#14710](https://github.com/paperless-ngx/paperless-ngx/pull/14710))
+- Fix: make config view permissions consistent [@shamoon](https://github.com/shamoon) ([#14709](https://github.com/paperless-ngx/paperless-ngx/pull/14709))
+- Performance: stop embedding every document ID in selection\_data queries [@stumpylog](https://github.com/stumpylog) ([#14597](https://github.com/paperless-ngx/paperless-ngx/pull/14597))
+- Performance: replace django-treenode with adjacency-list tags [@shamoon](https://github.com/shamoon) ([#14612](https://github.com/paperless-ngx/paperless-ngx/pull/14612))
+- Performance: use small vec0 chunks and larger pages for the LLM index [@stumpylog](https://github.com/stumpylog) ([#14678](https://github.com/paperless-ngx/paperless-ngx/pull/14678))
+- Fix: release the LLM index read lock before streaming the chat answer [@stumpylog](https://github.com/stumpylog) ([#14674](https://github.com/paperless-ngx/paperless-ngx/pull/14674))
+- Fix: retrieve once per document chat question [@stumpylog](https://github.com/stumpylog) ([#14673](https://github.com/paperless-ngx/paperless-ngx/pull/14673))
+- Fixhancement: rework saved view widget queue processing to expected [@shamoon](https://github.com/shamoon) ([#14699](https://github.com/paperless-ngx/paperless-ngx/pull/14699))
+- Fix: apply PDF/A conversion once for mail archives [@shamoon](https://github.com/shamoon) ([#14698](https://github.com/paperless-ngx/paperless-ngx/pull/14698))
+- Fix default MFA trusted AMR setting [@shamoon](https://github.com/shamoon) ([#14693](https://github.com/paperless-ngx/paperless-ngx/pull/14693))
+- Fix: check descendant tag permissions on delete [@shamoon](https://github.com/shamoon) ([#14687](https://github.com/paperless-ngx/paperless-ngx/pull/14687))
+- Fix: lock rows for first-user signup [@shamoon](https://github.com/shamoon) ([#14688](https://github.com/paperless-ngx/paperless-ngx/pull/14688))
+- Fix: prevent ID badge wrapping under title on mobile [@shamoon](https://github.com/shamoon) ([#14682](https://github.com/paperless-ngx/paperless-ngx/pull/14682))
+- chore(deps): bump django-allauth to 65.21.1 [@stumpylog](https://github.com/stumpylog) ([#14672](https://github.com/paperless-ngx/paperless-ngx/pull/14672))
+- chore(deps): bump dev tooling [@stumpylog](https://github.com/stumpylog) ([#14671](https://github.com/paperless-ngx/paperless-ngx/pull/14671))
+
+</details>
+
+## paperless-ngx 3.4.2
+
+### Bug Fixes
+
+- Fix: mobile save button display obsessing [@shamoon](https://github.com/shamoon) ([#14676](https://github.com/paperless-ngx/paperless-ngx/pull/14676))
+- Fix: make index and llmindex init wait for tesseract language install [@stumpylog](https://github.com/stumpylog) ([#14670](https://github.com/paperless-ngx/paperless-ngx/pull/14670))
+- Fix: prevent loss of save view name on save + close [@shamoon](https://github.com/shamoon) ([#14667](https://github.com/paperless-ngx/paperless-ngx/pull/14667))
+- Fixhancement: doc detail mobile ux tweaks [@shamoon](https://github.com/shamoon) ([#14664](https://github.com/paperless-ngx/paperless-ngx/pull/14664))
+- Fix: Bumps filelock to 4.2.6 to pick up ACL related fixes [@stumpylog](https://github.com/stumpylog) ([#14656](https://github.com/paperless-ngx/paperless-ngx/pull/14656))
+- Fix: ensure import bulk\_edit tasks in Celery workers [@shamoon](https://github.com/shamoon) ([#14653](https://github.com/paperless-ngx/paperless-ngx/pull/14653))
+- Fixhancement: add tag names to document history list [@shamoon](https://github.com/shamoon) ([#14625](https://github.com/paperless-ngx/paperless-ngx/pull/14625))
+- Fix: add button type to zoom buttons to prevent form submission [@shamoon](https://github.com/shamoon) ([#14624](https://github.com/paperless-ngx/paperless-ngx/pull/14624))
+- Fix: move document list preview button to own column [@shamoon](https://github.com/shamoon) ([#14610](https://github.com/paperless-ngx/paperless-ngx/pull/14610))
+- Fix: Various small bugs found during typing updates [@stumpylog](https://github.com/stumpylog) ([#14593](https://github.com/paperless-ngx/paperless-ngx/pull/14593))
+- Fix: fix custom fields dropdown text size [@shamoon](https://github.com/shamoon) ([#14606](https://github.com/paperless-ngx/paperless-ngx/pull/14606))
+
+### Dependencies
+
+<details>
+<summary>14 changes</summary>
+
+- Chore: ditch the abandoned ngx-bootstrap-icons, roll our own [@shamoon](https://github.com/shamoon) ([#14665](https://github.com/paperless-ngx/paperless-ngx/pull/14665))
+- chore(deps): bump turbohtml to 1.15.3 [@stumpylog](https://github.com/stumpylog) ([#14662](https://github.com/paperless-ngx/paperless-ngx/pull/14662))
+- docker-compose(deps): bump gotenberg/gotenberg from 8.37 to 8.38 in /docker/compose @[dependabot[bot]](https://github.com/apps/dependabot) ([#14634](https://github.com/paperless-ngx/paperless-ngx/pull/14634))
+- chore(deps): bump Django, django-guardian, django-filter, drf-spectacular-sidecar [@stumpylog](https://github.com/stumpylog) ([#14661](https://github.com/paperless-ngx/paperless-ngx/pull/14661))
+- docker-compose(deps): bump greenmail/standalone from 2.1.14 to 2.1.15 in /docker/compose @[dependabot[bot]](https://github.com/apps/dependabot) ([#14631](https://github.com/paperless-ngx/paperless-ngx/pull/14631))
+- docker-compose(deps): Bump nginx from 1.31.6-alpine to 1.31.7-alpine in /docker/compose @[dependabot[bot]](https://github.com/apps/dependabot) ([#14633](https://github.com/paperless-ngx/paperless-ngx/pull/14633))
+- Chore(deps): Bump the frontend-angular-dependencies group across 1 directory with 13 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14637](https://github.com/paperless-ngx/paperless-ngx/pull/14637))
+- Chore(deps-dev): Bump @playwright/test from 1.62.1 to 1.64.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14641](https://github.com/paperless-ngx/paperless-ngx/pull/14641))
+- Chore(deps): Bump pdfjs-dist from 6.3.289 to 6.4.299 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14644](https://github.com/paperless-ngx/paperless-ngx/pull/14644))
+- Chore(deps): Bump uuid from 14.0.2 to 14.0.3 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14640](https://github.com/paperless-ngx/paperless-ngx/pull/14640))
+- Chore(deps-dev): Bump the frontend-eslint-dependencies group across 1 directory with 4 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14638](https://github.com/paperless-ngx/paperless-ngx/pull/14638))
+- Chore(deps): Bump marked from 18.0.14 to 18.1.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14643](https://github.com/paperless-ngx/paperless-ngx/pull/14643))
+- Chore(deps-dev): Bump prettier from 3.9.9 to 3.9.10 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14645](https://github.com/paperless-ngx/paperless-ngx/pull/14645))
+- Chore(deps-dev): Bump @types/node from 26.6.2 to 26.6.5 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14639](https://github.com/paperless-ngx/paperless-ngx/pull/14639))
+
+</details>
+
+### All App Changes
+
+<details>
+<summary>21 changes</summary>
+
+- Fix: mobile save button display obsessing [@shamoon](https://github.com/shamoon) ([#14676](https://github.com/paperless-ngx/paperless-ngx/pull/14676))
+- Fix: prevent loss of save view name on save + close [@shamoon](https://github.com/shamoon) ([#14667](https://github.com/paperless-ngx/paperless-ngx/pull/14667))
+- Chore: ditch the abandoned ngx-bootstrap-icons, roll our own [@shamoon](https://github.com/shamoon) ([#14665](https://github.com/paperless-ngx/paperless-ngx/pull/14665))
+- Fixhancement: doc detail mobile ux tweaks [@shamoon](https://github.com/shamoon) ([#14664](https://github.com/paperless-ngx/paperless-ngx/pull/14664))
+- chore(deps): bump turbohtml to 1.15.3 [@stumpylog](https://github.com/stumpylog) ([#14662](https://github.com/paperless-ngx/paperless-ngx/pull/14662))
+- chore(deps): bump Django, django-guardian, django-filter, drf-spectacular-sidecar [@stumpylog](https://github.com/stumpylog) ([#14661](https://github.com/paperless-ngx/paperless-ngx/pull/14661))
+- Fix: Bumps filelock to 4.2.6 to pick up ACL related fixes [@stumpylog](https://github.com/stumpylog) ([#14656](https://github.com/paperless-ngx/paperless-ngx/pull/14656))
+- Fix: ensure import bulk\_edit tasks in Celery workers [@shamoon](https://github.com/shamoon) ([#14653](https://github.com/paperless-ngx/paperless-ngx/pull/14653))
+- Chore(deps): Bump the frontend-angular-dependencies group across 1 directory with 13 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14637](https://github.com/paperless-ngx/paperless-ngx/pull/14637))
+- Chore(deps-dev): Bump @playwright/test from 1.62.1 to 1.64.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14641](https://github.com/paperless-ngx/paperless-ngx/pull/14641))
+- Chore(deps): Bump pdfjs-dist from 6.3.289 to 6.4.299 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14644](https://github.com/paperless-ngx/paperless-ngx/pull/14644))
+- Chore(deps): Bump uuid from 14.0.2 to 14.0.3 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14640](https://github.com/paperless-ngx/paperless-ngx/pull/14640))
+- Chore(deps-dev): Bump the frontend-eslint-dependencies group across 1 directory with 4 updates @[dependabot[bot]](https://github.com/apps/dependabot) ([#14638](https://github.com/paperless-ngx/paperless-ngx/pull/14638))
+- Chore(deps): Bump marked from 18.0.14 to 18.1.1 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14643](https://github.com/paperless-ngx/paperless-ngx/pull/14643))
+- Chore(deps-dev): Bump prettier from 3.9.9 to 3.9.10 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14645](https://github.com/paperless-ngx/paperless-ngx/pull/14645))
+- Chore(deps-dev): Bump @types/node from 26.6.2 to 26.6.5 in /src-ui @[dependabot[bot]](https://github.com/apps/dependabot) ([#14639](https://github.com/paperless-ngx/paperless-ngx/pull/14639))
+- Fixhancement: add tag names to document history list [@shamoon](https://github.com/shamoon) ([#14625](https://github.com/paperless-ngx/paperless-ngx/pull/14625))
+- Fix: add button type to zoom buttons to prevent form submission [@shamoon](https://github.com/shamoon) ([#14624](https://github.com/paperless-ngx/paperless-ngx/pull/14624))
+- Fix: move document list preview button to own column [@shamoon](https://github.com/shamoon) ([#14610](https://github.com/paperless-ngx/paperless-ngx/pull/14610))
+- Fix: Various small bugs found during typing updates [@stumpylog](https://github.com/stumpylog) ([#14593](https://github.com/paperless-ngx/paperless-ngx/pull/14593))
+- Fix: fix custom fields dropdown text size [@shamoon](https://github.com/shamoon) ([#14606](https://github.com/paperless-ngx/paperless-ngx/pull/14606))
+
+</details>
+
 ## paperless-ngx 3.4.1
 
 ### Bug Fixes

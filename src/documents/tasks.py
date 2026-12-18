@@ -1,22 +1,24 @@
 import datetime
 import logging
 import shutil
+import threading
 import uuid
 import zipfile
 from collections.abc import Callable
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from tempfile import mkstemp
 
 from celery import Task
 from celery import shared_task
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
+from django.contrib.sessions.models import Session
 from django.db import models
 from django.db import transaction
 from django.db.models.signals import post_save
 from django.utils import timezone
-from filelock import FileLock
 
 from documents import sanity_checker
 from documents.barcodes import BarcodePlugin
@@ -40,8 +42,10 @@ from documents.data_models import DocumentMetadataOverrides
 from documents.data_models import StoredBarcode
 from documents.double_sided import CollatePlugin
 from documents.file_handling import create_source_path_directory
+from documents.file_handling import delete_empty_directories
 from documents.file_handling import generate_unique_filename
 from documents.matching import prefilter_documents_by_workflowtrigger
+from documents.media_lock import media_lock
 from documents.models import Correspondent
 from documents.models import CustomFieldInstance
 from documents.models import Document
@@ -52,8 +56,10 @@ from documents.models import ShareLink
 from documents.models import ShareLinkBundle
 from documents.models import StoragePath
 from documents.models import Tag
+from documents.models import Workflow
 from documents.models import WorkflowRun
 from documents.models import WorkflowTrigger
+from documents.permissions import permitted_document_ids
 from documents.plugins.base import ConsumeTaskPlugin
 from documents.plugins.base import StopConsumeTaskError
 from documents.plugins.helpers import ProgressManager
@@ -67,6 +73,7 @@ from documents.signals.handlers import send_websocket_document_updated
 from documents.utils import IterWrapper
 from documents.utils import compute_checksum
 from documents.utils import identity
+from documents.utils import remove_nul_characters
 from documents.versioning import annotate_effective_content
 from documents.workflows.utils import get_workflows_for_trigger
 from paperless.config import AIConfig
@@ -310,9 +317,14 @@ def sanity_check(*, raise_on_error: bool = True) -> str:
 
 @shared_task
 def bulk_update_documents(document_ids) -> None:
+    from documents.file_moves import flush_pending_file_moves
     from documents.search import get_backend
 
     document_ids = list(document_ids)
+    # Bulk edits write through querysets and relation tables, which skip
+    # auto_now, and the file mover only writes when a path changes. Record the
+    # edit here, before the signals and notifications below read the documents.
+    Document.objects.filter(id__in=document_ids).update(modified=timezone.now())
     # Annotated so the signal handlers below (e.g. matching) don't query the
     # versions of each document. Indexing re-queries and re-annotates its own
     # copy via add_or_update_ids() below, after these signals (and any
@@ -323,13 +335,32 @@ def bulk_update_documents(document_ids) -> None:
 
     for doc in documents:
         clear_document_caches(doc.pk)
+        # The bulk edit wrote through querysets and relation tables, so this
+        # post_save is what requests the move. Move before document_updated,
+        # whose websocket notification must carry the final filename and
+        # modified timestamp.
+        post_save.send(Document, instance=doc, created=False)
+        flush_pending_file_moves()
+        # The move changed the stored paths. Workflows read source_path from
+        # this instance, so bring it up to date. Not refresh_from_db(), which
+        # would drop the effective content annotation.
+        paths = (
+            Document.global_objects.filter(pk=doc.pk)
+            .values_list("filename", "archive_filename")
+            .first()
+        )
+        if paths is not None:
+            doc.filename, doc.archive_filename = paths
         document_updated.send(
             sender=None,
             document=doc,
             logging_group=uuid.uuid4(),
             skip_ai_index=True,  # bulk path calls update_llm_index once below
         )
-        post_save.send(Document, instance=doc, created=False)
+        # Moves requested by workflows that document_updated ran. Moving per
+        # document, rather than at the end of the task, keeps a long bulk
+        # edit making steady progress.
+        flush_pending_file_moves()
 
     with get_backend().batch_update() as batch:
         batch.add_or_update_ids(document_ids)
@@ -416,8 +447,15 @@ def update_document_content_maybe_archive_file(
             barcodes = _read_barcodes_for_reprocess(document)
 
             thumbnail = parser.get_thumbnail(document.source_path, mime_type)
+            text = remove_nul_characters(parser.get_text())
 
-            with transaction.atomic():
+            # media.lock first, then the transaction: never wait on media.lock
+            # while this transaction holds the document row. Also keeps the
+            # unique archive filename generation under the lock.
+            with media_lock(), transaction.atomic():
+                # Loaded before the (long) parse; read current metadata now
+                # that the lock is held, for the archive filename.
+                document.refresh_from_db()
                 oldDocument = Document.objects.get(pk=document.pk)
                 if parser.get_archive_path():
                     checksum = compute_checksum(parser.get_archive_path())
@@ -431,7 +469,7 @@ def update_document_content_maybe_archive_file(
                     )
                     Document.objects.filter(pk=document.pk).update(
                         archive_checksum=checksum,
-                        content=parser.get_text(),
+                        content=text,
                         archive_filename=document.archive_filename,
                     )
                     newDocument = Document.objects.get(pk=document.pk)
@@ -456,14 +494,14 @@ def update_document_content_maybe_archive_file(
                         )
                 else:
                     Document.objects.filter(pk=document.pk).update(
-                        content=parser.get_text(),
+                        content=text,
                     )
 
                     if settings.AUDIT_LOG_ENABLED:
                         LogEntry.objects.log_create(
                             instance=oldDocument,
                             changes={
-                                "content": [oldDocument.content, parser.get_text()],
+                                "content": [oldDocument.content, text],
                             },
                             additional_data={
                                 "reason": "Update document content",
@@ -482,11 +520,22 @@ def update_document_content_maybe_archive_file(
                         modified=timezone.now(),
                     )
 
-                with FileLock(settings.MEDIA_LOCK):
-                    if parser.get_archive_path():
-                        create_source_path_directory(document.archive_path)
-                        shutil.move(parser.get_archive_path(), document.archive_path)
-                    shutil.move(thumbnail, document.thumbnail_path)
+                if parser.get_archive_path():
+                    create_source_path_directory(document.archive_path)
+                    shutil.move(parser.get_archive_path(), document.archive_path)
+                    # A rename that has not been applied yet puts the new archive
+                    # at a different path, so the one it replaces must go.
+                    replaced_archive_path = oldDocument.archive_path
+                    if (
+                        replaced_archive_path is not None
+                        and replaced_archive_path != document.archive_path
+                    ):
+                        replaced_archive_path.unlink(missing_ok=True)
+                        delete_empty_directories(
+                            replaced_archive_path.parent,
+                            root=settings.ARCHIVE_DIR,
+                        )
+                shutil.move(thumbnail, document.thumbnail_path)
 
             document.refresh_from_db()
             logger.info(
@@ -512,6 +561,38 @@ def update_document_content_maybe_archive_file(
             )
 
 
+_cleanup_handler_users = 0
+_cleanup_handler_lock = threading.Lock()
+
+
+@contextmanager
+def _cleanup_handler_connected() -> Iterator[None]:
+    """
+    Keep the file cleanup handler connected to post_delete while any empty_trash
+    call in this process is running. The signal is process wide, so one call
+    finishing must not disconnect it from another that is still waiting for
+    media.lock.
+    """
+    global _cleanup_handler_users
+    with _cleanup_handler_lock:
+        if _cleanup_handler_users == 0:
+            models.signals.post_delete.connect(
+                cleanup_document_deletion,
+                sender=Document,
+            )
+        _cleanup_handler_users += 1
+    try:
+        yield
+    finally:
+        with _cleanup_handler_lock:
+            _cleanup_handler_users -= 1
+            if _cleanup_handler_users == 0:
+                models.signals.post_delete.disconnect(
+                    cleanup_document_deletion,
+                    sender=Document,
+                )
+
+
 @shared_task
 def empty_trash(doc_ids=None) -> None:
     if doc_ids is None:
@@ -529,9 +610,11 @@ def empty_trash(doc_ids=None) -> None:
 
     try:
         deleted_document_ids = list(documents.values_list("id", flat=True))
-        # Temporarily connect the cleanup handler
-        models.signals.post_delete.connect(cleanup_document_deletion, sender=Document)
-        documents.delete()  # this is effectively a hard delete
+        # media.lock before Django's delete transaction: post_delete runs
+        # cleanup_document_deletion inside it while the rows are locked, and
+        # that handler re-enters the lock instead of waiting.
+        with _cleanup_handler_connected(), media_lock():
+            documents.delete()  # this is effectively a hard delete
         logger.info(f"Deleted {len(deleted_document_ids)} documents from trash")
 
         if settings.AUDIT_LOG_ENABLED:
@@ -542,11 +625,6 @@ def empty_trash(doc_ids=None) -> None:
             ).delete()
     except Exception as e:  # pragma: no cover
         logger.exception(f"Error while emptying trash: {e}")
-    finally:
-        models.signals.post_delete.disconnect(
-            cleanup_document_deletion,
-            sender=Document,
-        )
 
 
 @shared_task
@@ -561,6 +639,8 @@ def check_scheduled_workflows() -> None:
 
     Once a document satisfies this condition, and recurring/non-recurring constraints are met, the workflow is run.
     """
+    from documents.file_moves import flush_pending_file_moves
+
     scheduled_workflows = get_workflows_for_trigger(
         WorkflowTrigger.WorkflowTriggerType.SCHEDULED,
     )
@@ -683,11 +763,68 @@ def check_scheduled_workflows() -> None:
                             workflow_to_run=workflow,
                             document=document,
                         )
+                        # Move this document's files now rather than at the end
+                        # of the task, so a long run makes steady progress and
+                        # the notification below carries the final filename and
+                        # modified timestamp.
+                        flush_pending_file_moves()
                         # Scheduled workflows dont send document_updated signal, so send a websocket update here to ensure clients are updated
                         send_websocket_document_updated(
                             sender=None,
                             document=document,
                         )
+
+
+@shared_task
+def run_workflows_for_documents(
+    document_ids: list[int],
+    workflow_id: int,
+    *,
+    filter_documents: bool = True,
+) -> None:
+    """
+    Run a single workflow manually against the given documents.
+
+    ``filter_documents`` controls whether the workflow's trigger filters are applied.
+    When True, only documents matching the existing filters will have the workflow run.
+    When False, the workflow will be run on all specified documents regardless of the filters.
+    ``
+    """
+    try:
+        workflow = Workflow.objects.get(id=workflow_id)
+    except Workflow.DoesNotExist:
+        logger.warning(
+            f"Manual workflow run requested for missing workflow {workflow_id}",
+        )
+        raise
+
+    failed_ids = []
+    for document in Document.objects.filter(
+        id__in=document_ids,
+        root_document__isnull=True,
+    ):
+        try:
+            run_workflows(
+                trigger_type=WorkflowTrigger.WorkflowTriggerType.MANUAL,
+                document=document,
+                workflow_to_run=workflow,
+                skip_matching=not filter_documents,
+            )
+            # Manual runs dont send document_updated signal, so ws here to ensure clients are refreshed
+            send_websocket_document_updated(
+                sender=None,
+                document=document,
+            )
+        except Exception:
+            failed_ids.append(document.pk)
+            logger.exception(
+                f"Error running workflow {workflow} on document {document.pk}",
+            )
+
+    if failed_ids:
+        raise RuntimeError(
+            f"Workflow {workflow_id} failed for document(s): {failed_ids}. Check logs for details.",
+        )
 
 
 def update_document_parent_tags(tag: Tag, new_parent: Tag) -> None:
@@ -841,28 +978,34 @@ def build_share_link_bundle(bundle_id: int) -> None:
         ],
     )
 
-    documents = list(bundle.documents.all().order_by("pk"))
-
-    _, temp_zip_path_str = mkstemp(suffix=".zip", dir=settings.SCRATCH_DIR)
-    temp_zip_path = Path(temp_zip_path_str)
-
     try:
+        if bundle.owner_id is not None and (
+            not bundle.owner.has_perm("documents.view_document")
+            or bundle.documents.exclude(
+                pk__in=permitted_document_ids(bundle.owner),
+            ).exists()
+        ):
+            raise PermissionError("Insufficient permissions to rebuild this bundle.")
+
+        documents = list(bundle.documents.all().order_by("pk"))
         strategy_class = (
             ArchiveOnlyStrategy
             if bundle.file_version == ShareLink.FileVersion.ARCHIVE
             else OriginalsOnlyStrategy
         )
-        with zipfile.ZipFile(temp_zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-            strategy = strategy_class(zipf)
-            for document in documents:
-                strategy.add_document(document)
-
         output_dir = settings.SHARE_LINK_BUNDLE_DIR
         output_dir.mkdir(parents=True, exist_ok=True)
         final_path = (output_dir / f"{bundle.slug}.zip").resolve()
-        if final_path.exists():
-            final_path.unlink()
-        shutil.move(temp_zip_path, final_path)
+
+        with TemporaryDirectory(dir=settings.SCRATCH_DIR) as tmp_dir:
+            temp_zip_path = Path(tmp_dir) / "bundle.zip"
+            with zipfile.ZipFile(temp_zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+                strategy = strategy_class(zipf)
+                for document in documents:
+                    strategy.add_document(document)
+
+            final_path.unlink(missing_ok=True)
+            shutil.move(temp_zip_path, final_path)
 
         bundle.file_path = f"{bundle.slug}.zip"
         bundle.size_bytes = final_path.stat().st_size
@@ -893,16 +1036,7 @@ def build_share_link_bundle(bundle_id: int) -> None:
             "timestamp": timezone.now().isoformat(),
         }
         bundle.save(update_fields=["status", "last_error"])
-        try:
-            temp_zip_path.unlink()
-        except OSError:
-            pass
         raise
-    finally:
-        try:
-            temp_zip_path.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 @shared_task
@@ -925,3 +1059,17 @@ def cleanup_expired_share_link_bundles() -> None:
             )
     if count:
         logger.info("Deleted %s expired share link bundle(s)", count)
+
+
+@shared_task
+def clear_expired_sessions() -> None:
+    """
+    Remove expired database sessions in batches to limit the size of each delete.
+    """
+    expired = Session.objects.filter(expire_date__lt=timezone.now())
+    while session_keys := list(
+        expired.order_by("expire_date").values_list("pk", flat=True)[:500],
+    ):
+        expired.filter(pk__in=session_keys).delete()
+
+    logger.info("Cleared expired sessions")

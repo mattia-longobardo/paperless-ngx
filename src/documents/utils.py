@@ -164,14 +164,23 @@ def run_subprocess(
     check_exit_code: bool = True,
     log_stdout: bool = True,
     log_stderr: bool = True,
+    timeout: float | None = None,
 ) -> CompletedProcess:
     """
-    Runs a subprocess and logs its output, checking return code if requested
+    Runs a subprocess and logs its output, checking return code if requested.
+
+    A timeout, in seconds, raises subprocess.TimeoutExpired once exceeded.
     """
 
     proc_name = arguments[0]
 
-    completed_proc = run(args=arguments, env=env, capture_output=True, check=False)
+    completed_proc = run(
+        args=arguments,
+        env=env,
+        capture_output=True,
+        check=False,
+        timeout=timeout,
+    )
 
     if logger:
         logger.info(f"{proc_name} exited {completed_proc.returncode}")
@@ -212,6 +221,14 @@ def get_boolean(boolstr: str) -> bool:
     Return a boolean value from a string representation.
     """
     return bool(boolstr.lower() in ("yes", "y", "1", "t", "true"))
+
+
+def remove_nul_characters(text: str) -> str:
+    """
+    Remove NUL (0x00) characters from parsed text, which PostgreSQL text
+    fields cannot store.
+    """
+    return text.replace("\x00", "")
 
 
 def compute_checksum(path: Path, chunk_size: int = 65536) -> str:
