@@ -1,5 +1,14 @@
 FROM ghcr.io/paperless-ngx/paperless-ngx:3.6.3
 
+# Homelab: install the Dependabot fixes that are not yet in upstream (GHSA-p9cj-vqc4-6qf6),
+# with the versions of the fork's uv.lock.
+COPY pyproject.toml uv.lock /tmp/homelab-lock/
+RUN cd /tmp/homelab-lock \
+  && uv export --frozen --no-dev --no-hashes --no-emit-project --format requirements-txt -o constraints.txt \
+  && uv pip install --system --no-cache --constraint constraints.txt \
+    transformers sentence-transformers huggingface-hub tokenizers \
+  && rm -rf /tmp/homelab-lock
+
 COPY --chown=1000:1000 src/paperless/config.py /usr/src/paperless/src/paperless/config.py
 COPY --chown=1000:1000 src/paperless/settings/__init__.py /usr/src/paperless/src/paperless/settings/__init__.py
 COPY --chown=1000:1000 src/paperless_ai/client.py /usr/src/paperless/src/paperless_ai/client.py
