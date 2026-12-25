@@ -161,6 +161,8 @@ environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython'",
 ]
 package = false
+# Homelab: Dependabot fixes not yet in upstream (GHSA-p9cj-vqc4-6qf6, GHSA-8g3h-c45c-7pg3).
+constraint-dependencies = [ "transformers>=5.25.0", "ujson>=6.0.0" ]
 [tool.uv.sources]
 # Markers are chosen to select these almost exclusively when building the Docker image
 psycopg-c = [

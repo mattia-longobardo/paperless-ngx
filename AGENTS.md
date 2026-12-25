@@ -11,6 +11,7 @@ Follow skill `coding-hygiene` and the "Coding hygiene" section of `/home/mattia/
 - Fork of `paperless-ngx/paperless-ngx`. Do not open PRs and do not push to `upstream`. With `gh`, always give `-R mattia-longobardo/paperless-ngx`.
 - Production branch: `main`, that is upstream `main` plus the local patches. GitHub Actions is disabled.
 - Local patches: OpenAI Responses API (`PAPERLESS_AI_LLM_USE_RESPONSES_API`) and OAuth2 for webhooks (`PAPERLESS_WEBHOOK_OAUTH2_*`), download file names without the created date (`PAPERLESS_PUBLIC_FILENAME_INCLUDE_DATE`, default `true`).
+- Dependency overrides for Dependabot fixes that upstream does not have yet: `[tool.uv] constraint-dependencies` in `pyproject.toml`, `overrides` marked `Homelab` in `src-ui/pnpm-workspace.yaml`, and the `uv pip install` step in `Dockerfile.homelab` (the base image keeps the upstream versions). At each upstream merge, remove the overrides that upstream already covers, then regenerate the locks (`uv lock`, `pnpm install --lockfile-only`) instead of a manual merge of `uv.lock` or `pnpm-lock.yaml`.
 - Rollback to 3.2.1: branch `local/v3.2.1-responses` in the bundle `~/.local/share/git-bundles/pers-186-paperless/paperless-ngx.bundle` on the server. The image `paperless-ngx-homelab:3.2.1-responses` must be rebuilt from this branch.
 - Service: `paperless-ngx`, in the Homelab `service/` stack. The live checkout is `service/paperless-ngx/homelab`.
 - Remote `upstream`: only `main` and no tags. Configuration: `git remote add -t main upstream <url>` and `git config remote.upstream.tagOpt --no-tags`.
@@ -23,7 +24,7 @@ Use a merge of the upstream release. Do not use rebase and do not use force push
 
 1. Run `git fetch upstream refs/tags/vX.Y.Z`.
 2. Run `git merge --no-ff -m "chore: merge upstream vX.Y.Z" FETCH_HEAD`.
-3. In `Dockerfile.homelab`, update the `FROM` tag to `X.Y.Z`.
+3. In `Dockerfile.homelab`, update the `FROM` tag to `X.Y.Z`. Check the dependency overrides (see "Repo").
 4. Run the tests, then push to `main`.
 5. After the deploy, create the tag `vX.Y.Z` on the `main` commit.
 

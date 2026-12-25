@@ -27,3 +27,7 @@ ignoredBuiltDependencies:
 overrides:
   "vite@>=8.3.0 <8.3.3": "^8.3.3"
   "zod@<4.6.6": "^4.6.6"
+  # Homelab: Dependabot fixes not yet in upstream.
+  "domutils@<4.1.0": "^4.1.0"
+  "minimatch@<11.0.8": "^11.0.8"
+  "glob@>=13.0.5 <14.0.6": "^14.0.6"
