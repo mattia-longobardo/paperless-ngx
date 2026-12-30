@@ -1227,6 +1227,11 @@ WEBHOOKS_ALLOW_INTERNAL_REQUESTS = get_bool_from_env(
     "PAPERLESS_WEBHOOKS_ALLOW_INTERNAL_REQUESTS",
     "true",
 )
+# Homelab patch: seconds that a workflow webhook waits after the last change to its document
+WEBHOOKS_DELAY_SECONDS: Final[int] = get_int_from_env(
+    "PAPERLESS_WEBHOOK_DELAY_SECONDS",
+    0,
+)
 
 ###############################################################################
 # Remote Parser                                                               #

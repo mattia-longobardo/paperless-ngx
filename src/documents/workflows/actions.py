@@ -2,10 +2,13 @@ import logging
 import uuid
 from pathlib import Path
 
+from celery import shared_task
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.utils import timezone
 
+from documents import matching
 from documents.data_models import ConsumableDocument
 from documents.data_models import DocumentMetadataOverrides
 from documents.mail import EmailAttachment
@@ -23,6 +26,9 @@ from documents.templating.workflows import parse_w_workflow_placeholders
 from documents.workflows.webhooks import send_webhook
 
 logger = logging.getLogger("paperless.workflows.actions")
+
+# Outlives the delay by far, so a task that Redis redelivers late still finds its token.
+_DELAYED_WEBHOOK_TOKEN_SECONDS = 24 * 60 * 60
 
 
 def build_workflow_action_context(
@@ -206,13 +212,108 @@ def execute_email_action(
         )
 
 
+def _delayed_webhook_key(action_id: int, document_id: int) -> str:
+    return f"delayed_webhook_{action_id}_{document_id}"
+
+
+def _matches_a_workflow_of(action: WorkflowAction, document: Document) -> bool:
+    return any(
+        matching.document_matches_workflow(document, workflow, trigger_type)
+        for workflow in action.workflows.filter(enabled=True)
+        for trigger_type in set(
+            workflow.triggers.exclude(
+                type=WorkflowTrigger.WorkflowTriggerType.CONSUMPTION,
+            ).values_list("type", flat=True),
+        )
+    )
+
+
 def execute_webhook_action(
     action: WorkflowAction,
     document: Document | ConsumableDocument,
     context: dict,
     logging_group,
     original_file: Path,
-):
+) -> None:
+    """
+    Homelab: with PAPERLESS_WEBHOOK_DELAY_SECONDS the webhook of a stored document waits, so that
+    the edits made right after the upload are in it. Every new run restarts the wait: the last
+    one owns the token and only its task sends. The task waits in Redis, not in a worker.
+    """
+    delay = settings.WEBHOOKS_DELAY_SECONDS
+    if delay <= 0 or not isinstance(document, Document):
+        send_webhook_action(action, document, context, logging_group, original_file)
+        return
+
+    token = uuid.uuid4().hex
+    cache.set(
+        _delayed_webhook_key(action.pk, document.pk),
+        token,
+        delay + _DELAYED_WEBHOOK_TOKEN_SECONDS,
+    )
+    send_delayed_webhook.apply_async(
+        kwargs={
+            "action_id": action.pk,
+            "document_id": document.pk,
+            "token": token,
+            # A manual run can force the action on a document that does not match.
+            "check_match": _matches_a_workflow_of(action, document),
+        },
+        countdown=delay,
+    )
+    logger.info(
+        f"Webhook to {action.webhook.url} for document {document.pk} waits {delay} s",
+        extra={"group": logging_group},
+    )
+
+
+@shared_task
+def send_delayed_webhook(
+    *,
+    action_id: int,
+    document_id: int,
+    token: str,
+    check_match: bool,
+) -> None:
+    # A lost token (Redis flushed) sends anyway: a double webhook is better than none.
+    if cache.get(_delayed_webhook_key(action_id, document_id), token) != token:
+        logger.info(
+            f"Delayed webhook for document {document_id} replaced by a newer one",
+        )
+        return
+    action = WorkflowAction.objects.filter(pk=action_id, webhook__isnull=False).first()
+    # The default manager leaves out the documents in the trash.
+    document = Document.objects.filter(pk=document_id).first()
+    if action is None or document is None:
+        logger.info(
+            f"Delayed webhook for document {document_id} dropped: document or action deleted",
+        )
+        return
+    if check_match and not _matches_a_workflow_of(action, document):
+        logger.info(
+            f"Delayed webhook for document {document_id} dropped: it no longer matches",
+        )
+        return
+    send_webhook_action(
+        action,
+        document,
+        build_workflow_action_context(document, None),
+        None,
+        document.source_path,
+        # The original name is the one of the upload (often "Download.pdf"): send the current title.
+        file_name=document.get_public_filename(),
+    )
+
+
+def send_webhook_action(
+    action: WorkflowAction,
+    document: Document | ConsumableDocument,
+    context: dict,
+    logging_group,
+    original_file: Path,
+    *,
+    file_name: str | None = None,
+) -> None:
     try:
         data = {}
         if action.webhook.use_params:
@@ -267,9 +368,12 @@ def execute_webhook_action(
             with original_file.open("rb") as f:
                 files = {
                     "file": (
-                        str(context["filename"])
-                        if context["filename"]
-                        else original_file.name,
+                        file_name
+                        or (
+                            str(context["filename"])
+                            if context["filename"]
+                            else original_file.name
+                        ),
                         f.read(),
                         document.mime_type,
                     ),

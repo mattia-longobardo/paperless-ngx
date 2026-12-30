@@ -10,7 +10,7 @@ Follow skill `coding-hygiene` and the "Coding hygiene" section of `/home/mattia/
 
 - Fork of `paperless-ngx/paperless-ngx`. Do not open PRs and do not push to `upstream`. With `gh`, always give `-R mattia-longobardo/paperless-ngx`.
 - Production branch: `main`, that is upstream `main` plus the local patches. GitHub Actions is disabled.
-- Local patches: OpenAI Responses API (`PAPERLESS_AI_LLM_USE_RESPONSES_API`) and OAuth2 for webhooks (`PAPERLESS_WEBHOOK_OAUTH2_*`), download file names without the created date (`PAPERLESS_PUBLIC_FILENAME_INCLUDE_DATE`, default `true`).
+- Local patches: OpenAI Responses API (`PAPERLESS_AI_LLM_USE_RESPONSES_API`), OAuth2 for webhooks (`PAPERLESS_WEBHOOK_OAUTH2_*`), delayed webhooks that send only the last version of a document, named after its title (`PAPERLESS_WEBHOOK_DELAY_SECONDS`, default `0` = upstream behavior), download file names without the created date (`PAPERLESS_PUBLIC_FILENAME_INCLUDE_DATE`, default `true`).
 - Dependency overrides for Dependabot fixes that upstream does not have yet: `[tool.uv] constraint-dependencies` in `pyproject.toml`, `overrides` marked `Homelab` in `src-ui/pnpm-workspace.yaml`, and the `uv pip install` step in `Dockerfile.homelab` (the base image keeps the upstream versions). At each upstream merge, remove the overrides that upstream already covers, then regenerate the locks (`uv lock`, `pnpm install --lockfile-only`) instead of a manual merge of `uv.lock` or `pnpm-lock.yaml`.
 - Rollback to 3.2.1: branch `local/v3.2.1-responses` in the bundle `~/.local/share/git-bundles/pers-186-paperless/paperless-ngx.bundle` on the server. The image `paperless-ngx-homelab:3.2.1-responses` must be rebuilt from this branch.
 - Service: `paperless-ngx`, in the Homelab `service/` stack. The live checkout is `service/paperless-ngx/homelab`.
@@ -41,7 +41,7 @@ Run the full suite in a container of the image, without `PNGX_CONTAINERIZED`: wi
 A file in this list starts the full suite:
 
 - Data: `src/*/migrations/`
-- Local patches: `Dockerfile.homelab`, `src/paperless/config.py`, `src/paperless/settings/__init__.py`, `src/paperless_ai/client.py`, `src/documents/workflows/webhooks.py`, `src/documents/models.py`
+- Local patches: `Dockerfile.homelab`, `src/paperless/config.py`, `src/paperless/settings/__init__.py`, `src/paperless_ai/client.py`, `src/documents/workflows/actions.py`, `src/documents/workflows/webhooks.py`, `src/documents/models.py`
 - Dependencies: `pyproject.toml`, `uv.lock`
 
 ## Deploy
@@ -58,7 +58,7 @@ A file in this list starts the full suite:
 1. The container is `healthy`, with the expected image ID.
 2. `manage.py showmigrations` shows no pending migrations.
 3. A real call to `ai_suggestions` answers 200.
-4. A real webhook to Ledgerly succeeds. Use a payslip that is already imported, and compare the counts of `documents` and `payslips` in Ledgerly.
+4. A real webhook to Ledgerly succeeds. Use a payslip that is already imported, and compare the counts of `documents` and `payslips` in Ledgerly. The webhook starts after `PAPERLESS_WEBHOOK_DELAY_SECONDS`.
 
 ## Rollback and notification
 

@@ -33,6 +33,7 @@ expected = {
     "documents.bulk_edit.delete",
     "documents.bulk_edit.restore_archive_serial_numbers_task",
     "documents.signals.handlers.process_cf_select_update",
+    "documents.workflows.actions.send_delayed_webhook",
     "documents.workflows.webhooks.send_webhook",
     "paperless_mail.mail.apply_mail_action",
     "paperless_mail.mail.error_callback",
